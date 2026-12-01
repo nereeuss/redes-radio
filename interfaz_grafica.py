@@ -288,9 +288,19 @@ class SDRModernApp(tk.Tk):
         # Cola thread-safe para eventos de la red
         self.cola_eventos = queue.Queue()
 
+        self._active_scroll_canvas = None
+        self.bind_all("<MouseWheel>", self._on_global_mousewheel)
+
         self._configurar_estilos()
         self._construir_ui()
         self.after(20, self._verificar_cola_eventos)
+
+    def _on_global_mousewheel(self, event):
+        sc = self._active_scroll_canvas
+        if sc is not None and sc.winfo_exists() and sc.winfo_ismapped():
+            bbox = sc.bbox("all")
+            if bbox and bbox[3] > sc.winfo_height():
+                sc.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def _verificar_cola_eventos(self):
         while not self.cola_eventos.empty():
@@ -429,25 +439,47 @@ class SDRModernApp(tk.Tk):
         lbl.master.bind("<Configure>", _on_cfg, add="+")
         return lbl
 
-    def _crear_panel_izq_scroll(self, paned, width=445):
-        """Crea un panel izquierdo con scroll suave para que las tarjetas respiren con aire."""
-        cont = tk.Frame(paned, bg=BG_DARK, width=width)
-        paned.add(cont, minsize=width - 25)
+    def _conectar_scroll_canvas(self, cont, sc_canvas, sb, inner, win_id):
+        """Configura scroll vertical automático, barra visible si hay desbordamiento y foco de rueda."""
+        def _actualizar_scroll():
+            if not sc_canvas.winfo_exists():
+                return
+            bbox = sc_canvas.bbox("all")
+            if not bbox:
+                return
+            sc_canvas.configure(scrollregion=bbox)
+            h_cont = bbox[3] - bbox[1]
+            h_vis = sc_canvas.winfo_height()
+            if h_vis > 10 and h_cont > h_vis + 2:
+                if not sb.winfo_ismapped():
+                    sb.pack(side=tk.RIGHT, fill=tk.Y, before=sc_canvas)
+            else:
+                if sb.winfo_ismapped():
+                    sb.pack_forget()
+                sc_canvas.yview_moveto(0.0)
 
-        sc_canvas = tk.Canvas(cont, bg=BG_DARK, highlightthickness=0, bd=0)
+        def _on_c_cfg(e):
+            sc_canvas.itemconfig(win_id, width=e.width)
+            _actualizar_scroll()
+
+        inner.bind("<Configure>", lambda e: _actualizar_scroll())
+        sc_canvas.bind("<Configure>", _on_c_cfg)
+        for w in (cont, sc_canvas, inner):
+            w.bind("<Enter>", lambda e, c=sc_canvas: setattr(self, "_active_scroll_canvas", c), add="+")
+
+    def _crear_panel_izq_scroll(self, paned, width=455, pad=(10, 6)):
+        """Crea un panel izquierdo con barra vertical si desborda y scroll por rueda del ratón."""
+        cont = tk.Frame(paned, bg=BG_DARK, width=width)
+        paned.add(cont, minsize=width - 20)
+
+        sb = ttk.Scrollbar(cont, orient=tk.VERTICAL)
+        sc_canvas = tk.Canvas(cont, bg=BG_DARK, highlightthickness=0, bd=0, yscrollcommand=sb.set)
+        sb.configure(command=sc_canvas.yview)
         sc_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        izq = tk.Frame(sc_canvas, bg=BG_DARK, padx=14, pady=12)
+        izq = tk.Frame(sc_canvas, bg=BG_DARK, padx=pad[0], pady=pad[1])
         win = sc_canvas.create_window((0, 0), window=izq, anchor="nw")
-
-        def _on_cfg(e):
-            sc_canvas.configure(scrollregion=sc_canvas.bbox("all"))
-        def _on_c_cfg(e):
-            sc_canvas.itemconfig(win, width=e.width)
-
-        izq.bind("<Configure>", _on_cfg)
-        sc_canvas.bind("<Configure>", _on_c_cfg)
-        sc_canvas.bind_all("<MouseWheel>", lambda e: sc_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        self._conectar_scroll_canvas(cont, sc_canvas, sb, izq, win)
         return izq
 
     def _estilizar_eje(self, ax):
@@ -1259,21 +1291,19 @@ class SDRModernApp(tk.Tk):
     # ────────────────────────────────────────────────────────────
     def _crear_tab_red(self):
         paned = tk.PanedWindow(self.tab_red, orient=tk.HORIZONTAL, bg=BG_DARK, bd=0, sashwidth=4)
-        paned.pack(fill=tk.BOTH, expand=True, pady=5)
+        paned.pack(fill=tk.BOTH, expand=True, pady=4)
 
-        izq = self._crear_panel_izq_scroll(paned, width=485)
+        izq = self._crear_panel_izq_scroll(paned, width=455)
 
-        tk.Label(izq, text="Fase 4: Transporte UDP y Esteganografía", font=("Segoe UI", 12, "bold"),
-                 fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w")
-        tk.Label(izq, text="Envía la señal por paquetes UDP (en local o entre 2 PCs) camuflada bajo una melodía musical.",
-                 font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_DARK, wraplength=435, justify="left").pack(anchor="w", pady=(4, 12))
+        tk.Label(izq, text="Fase 4: Transporte UDP y Esteganografía", font=("Segoe UI", 11, "bold"),
+                 fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w", pady=(0, 4))
 
         # Tarjeta 0: Conexión de Red (Local vs PC a PC)
         card_red = self._crear_tarjeta(izq, " Paso 1 · Conexión de red ", acento="#4F46E5",
-                                       pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
+                                       pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=5)
 
         f_roles = tk.Frame(card_red, bg=BG_CARD)
-        f_roles.pack(fill=tk.X, pady=(0, 6))
+        f_roles.pack(fill=tk.X, pady=(0, 4))
 
         for txt, val, col in [
             ("Local (1 PC)", "LOCAL", TEXT_WHITE),
@@ -1284,17 +1314,17 @@ class SDRModernApp(tk.Tk):
                 f_roles, text=txt, variable=self.f4_modo_red, value=val,
                 command=self._on_f4_red_change, font=("Segoe UI", 8, "bold"),
                 fg=col, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE
-            ).pack(side=tk.LEFT, padx=(0, 8))
+            ).pack(side=tk.LEFT, padx=(0, 6))
 
-        self.f4_net_info = tk.Frame(card_red, bg=BG_DARK, padx=10, pady=8)
-        self.f4_net_info.pack(fill=tk.X, pady=(6, 0))
+        self.f4_net_info = tk.Frame(card_red, bg=BG_DARK, padx=8, pady=5)
+        self.f4_net_info.pack(fill=tk.X, pady=(4, 0))
 
         # Tarjeta 1: Controles de Emisión
         card_ctrl = self._crear_tarjeta(izq, " Paso 2 · Control de emisión ", acento=COLOR_VOZ,
-                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
+                                        pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=5)
 
         f_cfg = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_cfg.pack(fill=tk.X, pady=(0, 6))
+        f_cfg.pack(fill=tk.X, pady=(0, 3))
 
         self.var_mascara = tk.BooleanVar(value=True)
         chk_mask = tk.Checkbutton(f_cfg, text="Cifrado musical (esteganografía)",
@@ -1315,37 +1345,33 @@ class SDRModernApp(tk.Tk):
             card_ctrl, text="● Tráfico camuflado (Máscara musical ON)",
             font=("Segoe UI", 8, "bold"), fg=ACCENT, bg=BG_CARD
         )
-        self.lbl_estado_mask.pack(anchor="w", pady=(2, 10))
+        self.lbl_estado_mask.pack(anchor="w", pady=(0, 5))
 
         f_btns = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_btns.pack(fill=tk.X, pady=(4, 0))
+        f_btns.pack(fill=tk.X, pady=(2, 0))
 
         self.btn_iniciar_tx = ttk.Button(f_btns, text="▶ Iniciar transmisión", style="Purple.TButton",
                                          command=self._iniciar_transmision_live)
-        self.btn_iniciar_tx.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.btn_iniciar_tx.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
 
         self.btn_detener_tx = ttk.Button(f_btns, text="■ Detener", style="Stop.TButton",
                                          command=self._detener_transmision_live, state=tk.DISABLED)
         self.btn_detener_tx.pack(side=tk.RIGHT)
 
-        # Tarjeta 2: Monitor de Terminal de Datagramas en Vivo
-        card_feed = self._crear_tarjeta(izq, " Paso 3 · Tráfico en vivo ", acento="#4F46E5",
-                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
+        # Tarjeta 2 (fusionada con Métricas): Paso 3 · Tráfico en vivo y métricas (RFC 3550)
+        card_feed = self._crear_tarjeta(izq, " Paso 3 · Tráfico en vivo y métricas (RFC 3550) ", acento="#4F46E5",
+                                        pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=6)
 
-        self.feed_terminal = tk.Text(card_feed, height=6, bg=BG_INNER, fg="#4F46E5",
-                                     font=("Consolas", 9), bd=0, padx=8, pady=6, wrap=tk.NONE)
-        self.feed_terminal.pack(fill=tk.BOTH, expand=True)
+        self.feed_terminal = tk.Text(card_feed, height=3, bg=BG_INNER, fg="#4F46E5",
+                                     font=("Consolas", 8), bd=0, padx=6, pady=4, wrap=tk.NONE)
+        self.feed_terminal.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
         self.feed_terminal.insert(tk.END, "[SDR-NET] Esperando inicio de transmisión...\n[CONFIG] Puerto UDP 5005 | MTU=1500B | Bloque=987B\n")
         self.feed_terminal.config(state=tk.DISABLED)
 
-        # Tarjeta 3: Telemetría de Red en Vivo (KPIs)
-        card_kpis = self._crear_tarjeta(izq, " Métricas de red (RFC 3550) ", acento=COLOR_REC,
-                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
+        self.prog_tx = ttk.Progressbar(card_feed, orient=tk.HORIZONTAL, mode="determinate")
+        self.prog_tx.pack(fill=tk.X, pady=(0, 6))
 
-        self.prog_tx = ttk.Progressbar(card_kpis, orient=tk.HORIZONTAL, mode="determinate")
-        self.prog_tx.pack(fill=tk.X, pady=(0, 8))
-
-        f_grid = tk.Frame(card_kpis, bg=BG_CARD)
+        f_grid = tk.Frame(card_feed, bg=BG_CARD)
         f_grid.pack(fill=tk.X)
 
         for col, (titulo, attr) in enumerate([
@@ -1355,49 +1381,56 @@ class SDRModernApp(tk.Tk):
             ("JITTER", "lbl_kpi_jit"),
             ("VELOCIDAD", "lbl_kpi_kbps")
         ]):
-            box = tk.Frame(f_grid, bg=BG_INNER, padx=6, pady=7)
-            box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+            f_grid.grid_columnconfigure(col, weight=1, uniform="kpi5")
+            box = tk.Frame(f_grid, bg=BG_INNER, padx=3, pady=4)
+            box.grid(row=0, column=col, sticky="nsew", padx=2)
             tk.Label(box, text=titulo, font=("Segoe UI", 7, "bold"), fg=TEXT_MUTED, bg=BG_INNER).pack()
-            lbl = tk.Label(box, text="--", font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
-            lbl.pack(pady=(2, 0))
+            lbl = tk.Label(box, text="--", font=("Segoe UI", 8, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
+            lbl.pack(pady=(1, 0))
             setattr(self, attr, lbl)
-
-        # Tarjeta 4: Auditoría de Interceptación (Sniffer vs Receptor)
-        card_audio = self._crear_tarjeta(izq, " Paso 4 · Auditoría de Interceptación (Sniffer) ", acento="#4F46E5",
-                                         pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
-
-        f_caminos = tk.Frame(card_audio, bg=BG_INNER, padx=10, pady=8)
-        f_caminos.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(
-            f_caminos, text="Sin clave (Sniffer):  Paquete UDP ➔ 'All I Want for Christmas Is You'",
-            font=("Segoe UI", 8, "bold"), fg=COLOR_ALERT, bg=BG_INNER, anchor="w"
-        ).pack(anchor="w")
-        tk.Label(
-            f_caminos, text="Con clave (Receptor): Paquete UDP − Máscara ➔ Voz original limpia",
-            font=("Segoe UI", 8, "bold"), fg=COLOR_REC, bg=BG_INNER, anchor="w"
-        ).pack(anchor="w", pady=(3, 0))
-
-        f_play_btns = tk.Frame(card_audio, bg=BG_CARD)
-        f_play_btns.pack(fill=tk.X)
-
-        self.btn_play_mask = ttk.Button(f_play_btns, text="▶ Interceptar sin clave (Espía)", style="Pink.TButton",
-                                        command=self._reproducir_audio_enmascarado)
-        self.btn_play_mask.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
-
-        self.btn_play_rec = ttk.Button(f_play_btns, text="▶ Voz recuperada (Receptor)", style="Green.TButton",
-                                       command=self._reproducir_audio_red, state=tk.DISABLED)
-        self.btn_play_rec.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(4, 0))
 
         self._on_f4_red_change()
 
-        # Panel Derecho: Gráfica Canvas
-        der = tk.Frame(paned, bg=BG_DARK, padx=16, pady=14)
+        # Panel Derecho: Barra fija inferior Paso 4 + Gráfica Canvas
+        der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=8)
         paned.add(der, minsize=500)
 
-        self.fig_red = Figure(figsize=(7, 5), dpi=120, facecolor=BG_CARD)
+        bar_audio = tk.Frame(der, bg=BG_CARD, highlightbackground=BORDER_CARD, highlightthickness=1, padx=14, pady=9)
+        bar_audio.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+
+        f_top = tk.Frame(bar_audio, bg=BG_CARD)
+        f_top.pack(fill=tk.X)
+        tk.Label(
+            f_top, text="Paso 4 · Auditoría Sniffer",
+            font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_CARD
+        ).pack(side=tk.LEFT)
+
+        f_play_btns = tk.Frame(f_top, bg=BG_CARD)
+        f_play_btns.pack(side=tk.RIGHT)
+
+        self.btn_play_mask = ttk.Button(f_play_btns, text="▶ Espía (sin clave)", style="Pink.TButton",
+                                        command=self._reproducir_audio_enmascarado)
+        self.btn_play_mask.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_play_rec = ttk.Button(f_play_btns, text="▶ Voz recuperada", style="Green.TButton",
+                                       command=self._reproducir_audio_red, state=tk.DISABLED)
+        self.btn_play_rec.pack(side=tk.LEFT)
+
+        f_bot = tk.Frame(bar_audio, bg=BG_INNER, padx=8, pady=4)
+        f_bot.pack(fill=tk.X, pady=(6, 0))
+        tk.Label(
+            f_bot, text="Sin clave: UDP ➔ 'All I Want for Christmas Is You'",
+            font=("Segoe UI", 7, "bold"), fg=COLOR_ALERT, bg=BG_INNER
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            f_bot, text="Con clave: UDP − Máscara ➔ Voz limpia",
+            font=("Segoe UI", 7, "bold"), fg=COLOR_REC, bg=BG_INNER
+        ).pack(side=tk.RIGHT)
+
+        self.fig_red = Figure(figsize=(6.5, 3.6), dpi=105, facecolor=BG_CARD)
         self.canvas_red = FigureCanvasTkAgg(self.fig_red, master=der)
         self.canvas_red.get_tk_widget().configure(highlightthickness=0, bd=0)
-        self.canvas_red.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self.canvas_red.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self._configurar_toolbar(self.canvas_red, der)
 
         self._plot_red_inicial()
@@ -1437,7 +1470,7 @@ class SDRModernApp(tk.Tk):
         self.ax_net.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
         self.ax_net.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
 
-        self.fig_red.tight_layout(pad=2.4, h_pad=2.6)
+        self.fig_red.tight_layout(pad=1.2, h_pad=1.6)
         self.canvas_red.draw()
 
     def _on_f4_red_change(self):
@@ -1727,7 +1760,7 @@ class SDRModernApp(tk.Tk):
             self.feed_terminal.config(state=tk.DISABLED)
 
         # KPIs
-        self.lbl_kpi_pkts.config(text=f"{num_pkt}/{total_pkts} ({pct:.0f}%)")
+        self.lbl_kpi_pkts.config(text=f"{num_pkt}/{total_pkts}")
         self.lbl_kpi_perd.config(text="0.0%", fg=COLOR_REC)
         self.lbl_kpi_ret.config(text=f"{retardo_ms:.2f} ms")
         self.lbl_kpi_jit.config(text=f"{jitter_ms:.2f} ms")
@@ -1791,6 +1824,7 @@ class SDRModernApp(tk.Tk):
         self.ax_scope.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
         self.ax_scope.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
+        self.fig_red.tight_layout(pad=1.2, h_pad=1.6)
         self.canvas_red.draw()
 
     def _cancelar_transmision_live(self):
@@ -1846,7 +1880,7 @@ class SDRModernApp(tk.Tk):
         ax2.set_xlim(0, 4.0)
         ax2.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        self.fig_red.tight_layout(pad=2.4, h_pad=2.6)
+        self.fig_red.tight_layout(pad=1.2, h_pad=1.6)
         self.canvas_red.draw()
 
     def _reproducir_audio_enmascarado(self):
@@ -1982,24 +2016,19 @@ class SDRModernApp(tk.Tk):
 
     def _crear_tab_fase5(self):
         paned = tk.PanedWindow(self.tab_fase5, orient=tk.HORIZONTAL, bg=BG_DARK, bd=0, sashwidth=4)
-        paned.pack(fill=tk.BOTH, expand=True, pady=5)
+        paned.pack(fill=tk.BOTH, expand=True, pady=4)
 
-        izq = self._crear_panel_izq_scroll(paned, width=485)
+        izq = self._crear_panel_izq_scroll(paned, width=455)
 
-        tk.Label(izq, text="Fase 5: Radio AM/FM en Vivo por Red UDP", font=("Segoe UI", 12, "bold"),
-                 fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w")
-        tk.Label(
-            izq,
-            text="Qué enseña esta pestaña: tu voz se modula (AM o FM) bloque a bloque, viaja por la red en paquetes UDP y el receptor la reconstruye al instante.",
-            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_DARK, wraplength=435, justify="left"
-        ).pack(anchor="w", pady=(4, 12))
+        tk.Label(izq, text="Fase 5: Radio AM/FM en Vivo por Red UDP", font=("Segoe UI", 11, "bold"),
+                 fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w", pady=(0, 4))
 
         # Tarjeta 0: Modo de Red (Local vs PC a PC)
         card_red = self._crear_tarjeta(izq, " Paso 1 · Conexión de red ", acento="#4F46E5",
-                                       pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
+                                       pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=5)
 
         f_roles = tk.Frame(card_red, bg=BG_CARD)
-        f_roles.pack(fill=tk.X, pady=(0, 6))
+        f_roles.pack(fill=tk.X, pady=(0, 4))
 
         for txt, val, col in [
             ("Local (1 PC)", "LOCAL", TEXT_WHITE),
@@ -2010,74 +2039,66 @@ class SDRModernApp(tk.Tk):
                 f_roles, text=txt, variable=self.f5_modo_red, value=val,
                 command=self._on_f5_red_change, font=("Segoe UI", 8, "bold"),
                 fg=col, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE
-            ).pack(side=tk.LEFT, padx=(0, 8))
+            ).pack(side=tk.LEFT, padx=(0, 6))
 
-        self.f5_net_info = tk.Frame(card_red, bg=BG_DARK, padx=10, pady=8)
-        self.f5_net_info.pack(fill=tk.X, pady=(6, 0))
+        self.f5_net_info = tk.Frame(card_red, bg=BG_DARK, padx=8, pady=5)
+        self.f5_net_info.pack(fill=tk.X, pady=(4, 0))
 
         # Tarjeta 1: Controles del Modulador SDR
         card_ctrl = self._crear_tarjeta(izq, " Paso 2 · Modulación y envío ", acento=COLOR_AM,
-                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
+                                        pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=5)
 
         f_modos = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_modos.pack(fill=tk.X, pady=(0, 8))
+        f_modos.pack(fill=tk.X, pady=(0, 4))
 
         tk.Radiobutton(f_modos, text="FM (Frecuencia)", variable=self.f5_modo, value="FM",
                        command=self._on_f5_modo_change, font=("Segoe UI", 8, "bold"),
-                       fg=COLOR_FM, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE).pack(side=tk.LEFT, padx=(0, 14))
+                       fg=COLOR_FM, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE).pack(side=tk.LEFT, padx=(0, 8))
         tk.Radiobutton(f_modos, text="AM (Amplitud)", variable=self.f5_modo, value="AM",
                        command=self._on_f5_modo_change, font=("Segoe UI", 8, "bold"),
                        fg=COLOR_AM, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE).pack(side=tk.LEFT)
+        chk_perd = tk.Checkbutton(f_modos, text="Pérdida #25 (PLC)",
+                                  variable=self.f5_sim_perdida, font=("Segoe UI", 8),
+                                  fg="#475569", bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE)
+        chk_perd.pack(side=tk.RIGHT)
 
         f_params = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_params.pack(fill=tk.X, pady=(4, 8))
+        f_params.pack(fill=tk.X, pady=(2, 4))
 
         tk.Label(f_params, text="Portadora fc (Hz):", font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD).pack(side=tk.LEFT)
         self.f5_fc_spin = ttk.Spinbox(f_params, from_=2000, to=18000, increment=500, textvariable=self.f5_fc, width=7)
-        self.f5_fc_spin.pack(side=tk.LEFT, padx=(6, 12))
+        self.f5_fc_spin.pack(side=tk.LEFT, padx=(4, 10))
 
         self.f5_param_lbl = tk.Label(f_params, text="kf (Hz):", font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD)
         self.f5_param_lbl.pack(side=tk.LEFT)
         self.f5_param_spin = ttk.Spinbox(f_params, from_=0.1, to=8000, increment=100, textvariable=self.f5_param, width=7)
-        self.f5_param_spin.pack(side=tk.LEFT, padx=(6, 0))
-
-        f_opt = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_opt.pack(fill=tk.X, pady=(4, 8))
-
-        chk_perd = tk.Checkbutton(f_opt, text="Simular pérdida de paquete #25 (PLC)",
-                                  variable=self.f5_sim_perdida, font=("Segoe UI", 8),
-                                  fg="#475569", bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE)
-        chk_perd.pack(side=tk.LEFT)
+        self.f5_param_spin.pack(side=tk.LEFT, padx=(4, 0))
 
         f_btns = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_btns.pack(fill=tk.X, pady=(6, 0))
+        f_btns.pack(fill=tk.X, pady=(2, 0))
 
         self.btn_f5_iniciar = ttk.Button(f_btns, text="▶ Transmitir y demodular", style="Purple.TButton",
                                          command=self._iniciar_f5)
-        self.btn_f5_iniciar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.btn_f5_iniciar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
 
         self.btn_f5_detener = ttk.Button(f_btns, text="■ Detener", style="Stop.TButton",
                                          command=self._detener_f5, state=tk.DISABLED)
         self.btn_f5_detener.pack(side=tk.RIGHT)
 
-        # Tarjeta 2: Monitor de Terminal
+        # Tarjeta 2 (fusionada con Resumen): Paso 3 · Registro y métricas
         card_feed = self._crear_tarjeta(izq, " Paso 3 · Registro y métricas ", acento="#4F46E5",
-                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
+                                        pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=6)
 
-        self.f5_terminal = tk.Text(card_feed, height=6, bg=BG_TERMINAL, fg="#4F46E5",
-                                   font=("Consolas", 9), bd=0, padx=8, pady=6, wrap=tk.NONE)
-        self.f5_terminal.pack(fill=tk.BOTH, expand=True)
+        self.f5_terminal = tk.Text(card_feed, height=3, bg=BG_TERMINAL, fg="#4F46E5",
+                                   font=("Consolas", 8), bd=0, padx=6, pady=4, wrap=tk.NONE)
+        self.f5_terminal.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
         self.f5_terminal.insert(tk.END, "[SDR-F5] Elige modo de red y pulsa el botón para iniciar...\n")
         self.f5_terminal.config(state=tk.DISABLED)
 
-        # Tarjeta 3: Telemetría y Fidelidad
-        card_kpis = self._crear_tarjeta(izq, " Resumen de transmisión ", acento=COLOR_REC,
-                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
+        self.f5_prog = ttk.Progressbar(card_feed, orient=tk.HORIZONTAL, mode="determinate")
+        self.f5_prog.pack(fill=tk.X, pady=(0, 6))
 
-        self.f5_prog = ttk.Progressbar(card_kpis, orient=tk.HORIZONTAL, mode="determinate")
-        self.f5_prog.pack(fill=tk.X, pady=(0, 8))
-
-        f_grid = tk.Frame(card_kpis, bg=BG_CARD)
+        f_grid = tk.Frame(card_feed, bg=BG_CARD)
         f_grid.pack(fill=tk.X)
 
         for col, (titulo, attr) in enumerate([
@@ -2085,44 +2106,47 @@ class SDRModernApp(tk.Tk):
             ("BLOQUES", "lbl_f5_kpi_pkts"),
             ("PÉRDIDAS", "lbl_f5_kpi_perd"),
             ("JITTER", "lbl_f5_kpi_jit"),
-            ("CALIDAD SNR", "lbl_f5_kpi_snr")
+            ("SNR", "lbl_f5_kpi_snr")
         ]):
-            box = tk.Frame(f_grid, bg=BG_INNER, padx=6, pady=7)
-            box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+            f_grid.grid_columnconfigure(col, weight=1, uniform="f5kpi5")
+            box = tk.Frame(f_grid, bg=BG_INNER, padx=3, pady=4)
+            box.grid(row=0, column=col, sticky="nsew", padx=2)
             tk.Label(box, text=titulo, font=("Segoe UI", 7, "bold"), fg=TEXT_MUTED, bg=BG_INNER).pack()
-            lbl = tk.Label(box, text="--", font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
-            lbl.pack(pady=(2, 0))
+            lbl = tk.Label(box, text="--", font=("Segoe UI", 8, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
+            lbl.pack(pady=(1, 0))
             setattr(self, attr, lbl)
-
-        # Tarjeta 4: Escucha y Verificación
-        card_audio = self._crear_tarjeta(izq, " Paso 4 · Escuchar resultado ", acento="#4F46E5",
-                                         pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
-
-        f_play_btns = tk.Frame(card_audio, bg=BG_CARD)
-        f_play_btns.pack(fill=tk.X)
-
-        self.btn_f5_play_orig = ttk.Button(f_play_btns, text="▶ 1. Original", style="Blue.TButton",
-                                           command=self._reproducir_f5_orig)
-        self.btn_f5_play_orig.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
-
-        self.btn_f5_play_mod = ttk.Button(f_play_btns, text="▶ 2. En red", style="Pink.TButton",
-                                          command=self._reproducir_f5_mod, state=tk.DISABLED)
-        self.btn_f5_play_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
-
-        self.btn_f5_play_rec = ttk.Button(f_play_btns, text="▶ 3. Recuperada", style="Green.TButton",
-                                          command=self._reproducir_f5_rec, state=tk.DISABLED)
-        self.btn_f5_play_rec.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
 
         self._on_f5_red_change()
 
-        # Panel Derecho: Canvas Matplotlib (3 subplots)
-        der = tk.Frame(paned, bg=BG_DARK, padx=16, pady=14)
+        # Panel Derecho: Barra fija inferior Paso 4 + Canvas Matplotlib (3 subplots)
+        der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=8)
         paned.add(der, minsize=500)
 
-        self.fig_f5 = Figure(figsize=(7, 5.5), dpi=120, facecolor=BG_CARD)
+        bar_f5_audio = tk.Frame(der, bg=BG_CARD, highlightbackground=BORDER_CARD, highlightthickness=1, padx=14, pady=9)
+        bar_f5_audio.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+
+        tk.Label(bar_f5_audio, text="Paso 4 · Escuchar resultado:", font=("Segoe UI", 9, "bold"),
+                 fg=TEXT_WHITE, bg=BG_CARD).pack(side=tk.LEFT, padx=(0, 10))
+
+        f_play_btns = tk.Frame(bar_f5_audio, bg=BG_CARD)
+        f_play_btns.pack(side=tk.RIGHT, fill=tk.X, expand=True)
+
+        self.btn_f5_play_orig = ttk.Button(f_play_btns, text="▶ 1. Original", style="Blue.TButton",
+                                           command=self._reproducir_f5_orig)
+        self.btn_f5_play_orig.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+
+        self.btn_f5_play_mod = ttk.Button(f_play_btns, text="▶ 2. En red", style="Pink.TButton",
+                                          command=self._reproducir_f5_mod, state=tk.DISABLED)
+        self.btn_f5_play_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+
+        self.btn_f5_play_rec = ttk.Button(f_play_btns, text="▶ 3. Recuperada", style="Green.TButton",
+                                          command=self._reproducir_f5_rec, state=tk.DISABLED)
+        self.btn_f5_play_rec.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+
+        self.fig_f5 = Figure(figsize=(6.5, 3.8), dpi=105, facecolor=BG_CARD)
         self.canvas_f5 = FigureCanvasTkAgg(self.fig_f5, master=der)
         self.canvas_f5.get_tk_widget().configure(highlightthickness=0, bd=0)
-        self.canvas_f5.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self.canvas_f5.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self._configurar_toolbar(self.canvas_f5, der)
 
         self._plot_f5_inicial()
@@ -2172,7 +2196,7 @@ class SDRModernApp(tk.Tk):
         t_ms = (np.arange(i0, i1) / FS) * 1000
         self.ax_f5_tiempo.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.85, lw=1.2, label="Voz Original")
         self.ax_f5_tiempo.set_title("1. Forma de onda: Original vs Recuperada",
-                                    fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
+                                    fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
         self.ax_f5_tiempo.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_tiempo.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_tiempo.set_ylim(-1.15, 1.15)
@@ -2181,7 +2205,7 @@ class SDRModernApp(tk.Tk):
 
         # Subplot 2: Espectro modulado
         self.ax_f5_espectro_mod.set_title(f"2. Espectro {modo} en red (fc = {fc/1000:.1f} kHz)",
-                                          fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
+                                          fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
         self.ax_f5_espectro_mod.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_espectro_mod.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_espectro_mod.set_xlim(0, 24)
@@ -2192,7 +2216,7 @@ class SDRModernApp(tk.Tk):
 
         # Subplot 3: Espectro recuperado
         self.ax_f5_espectro_rec.set_title("3. Espectro de voz recuperada (0 - 8 kHz)",
-                                          fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
+                                          fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
         self.ax_f5_espectro_rec.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_espectro_rec.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_espectro_rec.set_xlim(0, 8)
@@ -2201,7 +2225,7 @@ class SDRModernApp(tk.Tk):
                                      color=TEXT_MUTED, fontsize=8, ha="center", va="center")
         self.ax_f5_espectro_rec.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        self.fig_f5.tight_layout(pad=2.4, h_pad=2.8)
+        self.fig_f5.tight_layout(pad=1.1, h_pad=1.5)
         self.canvas_f5.draw()
 
     def _on_f5_modo_change(self):
@@ -2533,7 +2557,7 @@ class SDRModernApp(tk.Tk):
             self.f5_terminal.config(state=tk.DISABLED)
 
         self.lbl_f5_kpi_modo.config(text=modo, fg=COLOR_FM if modo == "FM" else COLOR_AM)
-        self.lbl_f5_kpi_pkts.config(text=f"{num_pkt}/{total_pkts} ({pct:.0f}%)")
+        self.lbl_f5_kpi_pkts.config(text=f"{num_pkt}/{total_pkts}")
         self.lbl_f5_kpi_perd.config(text="0.0%", fg=COLOR_REC)
         self.lbl_f5_kpi_jit.config(text=f"{jitter_ms:.2f} ms")
 
@@ -2582,7 +2606,7 @@ class SDRModernApp(tk.Tk):
         ax1.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.55, lw=1.6, label="Voz Original")
         ax1.plot(t_ms, audio_recuperado[i0:i1], color=COLOR_REC, lw=1.1, label=f"Voz {modo} Recuperada (SNR {snr_db:+.1f} dB)")
         ax1.set_title(f"1. Forma de Onda: Voz Original vs {modo} Recuperada por Red UDP",
-                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
         ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylim(-1.15, 1.15)
@@ -2595,7 +2619,7 @@ class SDRModernApp(tk.Tk):
         freqs_m = np.fft.rfftfreq(N_m, 1 / FS) / 1000
         ax2.plot(freqs_m, mags_m, color=col, lw=0.9, label=f"Señal {modo} en Red")
         ax2.set_title(f"2. Espectro {modo} en tránsito por UDP",
-                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
         ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         ax2.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
         ax2.set_xlim(0, 24)
@@ -2608,14 +2632,14 @@ class SDRModernApp(tk.Tk):
         freqs_r = np.fft.rfftfreq(N_r, 1 / FS) / 1000
         ax3.plot(freqs_r, mags_r, color=COLOR_REC, lw=0.9, label="Voz Demodulada")
         ax3.set_title("3. Espectro de voz recuperada (filtro paso-bajo)",
-                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
         ax3.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         ax3.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
         ax3.set_xlim(0, 8)
         ax3.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
         ax3.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
 
-        self.fig_f5.tight_layout(pad=2.4, h_pad=2.8)
+        self.fig_f5.tight_layout(pad=1.1, h_pad=1.5)
         self.canvas_f5.draw()
 
     def _cancelar_f5(self):
@@ -2700,13 +2724,14 @@ class SDRModernApp(tk.Tk):
     # PESTAÑA 4: ARQUITECTURA DE RED Y PROTOCOLO PROPIO (VISUAL)
     # ────────────────────────────────────────────────────────────
     def _crear_tab_protocolo(self):
-        sc_canvas = tk.Canvas(self.tab_proto, bg=BG_DARK, highlightthickness=0, bd=0)
-        sc_canvas.pack(fill=tk.BOTH, expand=True)
+        sb = ttk.Scrollbar(self.tab_proto, orient=tk.VERTICAL)
+        sc_canvas = tk.Canvas(self.tab_proto, bg=BG_DARK, highlightthickness=0, bd=0, yscrollcommand=sb.set)
+        sb.configure(command=sc_canvas.yview)
+        sc_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         cont = tk.Frame(sc_canvas, bg=BG_DARK, padx=28, pady=20)
         win = sc_canvas.create_window((0, 0), window=cont, anchor="nw")
-        cont.bind("<Configure>", lambda e: sc_canvas.configure(scrollregion=sc_canvas.bbox("all")))
-        sc_canvas.bind("<Configure>", lambda e: sc_canvas.itemconfig(win, width=e.width))
+        self._conectar_scroll_canvas(self.tab_proto, sc_canvas, sb, cont, win)
 
         self.proto_capa_sel = tk.StringVar(value="CAPA4")
 
