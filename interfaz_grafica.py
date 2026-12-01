@@ -248,9 +248,10 @@ class SDRModernApp(tk.Tk):
         self.fm_canal_ruido = simular_ruido_canal(self.fm_mod, self.ruido_snr)
         self.fm_rec_ruido = demodular_fm(self.fm_canal_ruido)
 
-        # Cargar máscara musical para Fase 3
+        # Cargar máscara musical para Fase 4
         dur_s = len(self.voz) / FS
-        self.mascara = cargar_mascara_musical(duracion_s=dur_s + 2.0, fs=FS, ruta_wav="mascara_musical.wav")
+        ruta_mascara = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mascara_musical.wav")
+        self.mascara = cargar_mascara_musical(duracion_s=dur_s + 2.0, fs=FS, ruta_wav=ruta_mascara)
 
         # Variables de estado para transmisión UDP (Fase 4)
         self.f4_modo_red = tk.StringVar(value="LOCAL")
@@ -376,12 +377,13 @@ class SDRModernApp(tk.Tk):
                       background=[("active", act), ("disabled", "#E2E8F0")],
                       foreground=[("disabled", "#94A3B8")])
 
-    def _crear_tarjeta(self, parent, titulo: str, acento: str = ACCENT_SOFT, pady: int = 6, estado: str = None):
+    def _crear_tarjeta(self, parent, titulo: str, acento: str = ACCENT_SOFT, pady: int = 6,
+                       estado: str = None, title_size: int = 9, inner_pad: tuple = (14, 12), hdr_pady: int = 8):
         """Crea una tarjeta con esquinas redondeadas (border-radius) estilo Tailwind/Linear sin bordes duros."""
         canvas = tk.Canvas(parent, bg=BG_DARK, highlightthickness=0, bd=0)
         canvas.pack(fill=tk.X, pady=pady)
 
-        inner = tk.Frame(canvas, bg=BG_CARD, padx=14, pady=12)
+        inner = tk.Frame(canvas, bg=BG_CARD, padx=inner_pad[0], pady=inner_pad[1])
         win_id = canvas.create_window((1, 1), window=inner, anchor="nw")
 
         def _dibujar_fondo(event=None):
@@ -406,11 +408,26 @@ class SDRModernApp(tk.Tk):
         inner.bind("<Configure>", _dibujar_fondo)
 
         hdr = tk.Frame(inner, bg=BG_CARD)
-        hdr.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(hdr, text=titulo, font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_CARD).pack(side=tk.LEFT)
+        hdr.pack(fill=tk.X, pady=(0, hdr_pady))
+        tk.Label(hdr, text=titulo, font=("Segoe UI", title_size, "bold"), fg=TEXT_WHITE, bg=BG_CARD).pack(side=tk.LEFT)
         if estado:
             tk.Label(hdr, text=estado, font=("Segoe UI", 8), fg=acento, bg=BG_CARD).pack(side=tk.RIGHT)
         return inner
+
+    def _auto_wrap(self, lbl, pad: int = 36, min_w: int = 240):
+        """Ajusta dinámicamente wraplength al ancho real del contenedor del label."""
+        def _on_cfg(e):
+            if not lbl.winfo_exists():
+                return
+            nuevo_w = max(min_w, e.width - pad)
+            try:
+                actual = int(lbl.cget("wraplength") or 0)
+            except Exception:
+                actual = 0
+            if abs(actual - nuevo_w) > 4:
+                lbl.configure(wraplength=nuevo_w)
+        lbl.master.bind("<Configure>", _on_cfg, add="+")
+        return lbl
 
     def _crear_panel_izq_scroll(self, paned, width=445):
         """Crea un panel izquierdo con scroll suave para que las tarjetas respiren con aire."""
@@ -662,7 +679,7 @@ class SDRModernApp(tk.Tk):
         ip_box.pack(fill=tk.X, pady=(0, 8))
         tk.Label(ip_box, text=f"Tu IP local: {self.ip_local}", font=("Segoe UI", 10, "bold"),
                  fg=COLOR_REC, bg=BG_INNER).pack(anchor="w")
-        tk.Label(ip_box, text="Dile a tu compañera que envíe a esta IP.",
+        tk.Label(ip_box, text="Introduce esta IP en el equipo emisor.",
                  font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_INNER).pack(anchor="w")
 
         f_p = tk.Frame(c1, bg=BG_CARD)
@@ -842,10 +859,17 @@ class SDRModernApp(tk.Tk):
         if self.rx_audio_recuperado is not None:
             self.reproducir_audio(self.rx_audio_recuperado)
 
+    def _preparar_audio_espia(self, sig):
+        """Filtra la portadora aguda (>4,5 kHz) solo para la escucha por altavoces del espía."""
+        if len(sig) > 30:
+            b, a = butter(4, 4500.0 / (FS / 2.0), btype="low")
+            return np.clip(filtfilt(b, a, sig), -1.0, 1.0).astype(np.float32)
+        return sig
+
     def _rx_reproducir_espia(self):
         if self.rx_audio_espia is not None:
-            self._rx_log("[Espía] Reproduciendo tráfico sin clave: solo se oye música 8-bits.")
-            self.reproducir_audio(self.rx_audio_espia)
+            self._rx_log("[Espía] Reproduciendo tráfico sin clave: solo se oye 'All I Want for Christmas Is You'.")
+            self.reproducir_audio(self._preparar_audio_espia(self.rx_audio_espia))
 
     def _hilo_receptor_dedicado(self, puerto: int):
         HDR5_FMT = "!4sIIdBffH"
@@ -1237,18 +1261,19 @@ class SDRModernApp(tk.Tk):
         paned = tk.PanedWindow(self.tab_red, orient=tk.HORIZONTAL, bg=BG_DARK, bd=0, sashwidth=4)
         paned.pack(fill=tk.BOTH, expand=True, pady=5)
 
-        izq = self._crear_panel_izq_scroll(paned, width=445)
+        izq = self._crear_panel_izq_scroll(paned, width=485)
 
         tk.Label(izq, text="Fase 4: Transporte UDP y Esteganografía", font=("Segoe UI", 12, "bold"),
                  fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w")
         tk.Label(izq, text="Envía la señal por paquetes UDP (en local o entre 2 PCs) camuflada bajo una melodía musical.",
-                 font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=400, justify="left").pack(anchor="w", pady=(2, 6))
+                 font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_DARK, wraplength=435, justify="left").pack(anchor="w", pady=(4, 12))
 
         # Tarjeta 0: Conexión de Red (Local vs PC a PC)
-        card_red = self._crear_tarjeta(izq, " Paso 1 · Conexión de red ", acento="#4F46E5", pady=4)
+        card_red = self._crear_tarjeta(izq, " Paso 1 · Conexión de red ", acento="#4F46E5",
+                                       pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
         f_roles = tk.Frame(card_red, bg=BG_CARD)
-        f_roles.pack(fill=tk.X)
+        f_roles.pack(fill=tk.X, pady=(0, 6))
 
         for txt, val, col in [
             ("Local (1 PC)", "LOCAL", TEXT_WHITE),
@@ -1259,16 +1284,17 @@ class SDRModernApp(tk.Tk):
                 f_roles, text=txt, variable=self.f4_modo_red, value=val,
                 command=self._on_f4_red_change, font=("Segoe UI", 8, "bold"),
                 fg=col, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE
-            ).pack(side=tk.LEFT, padx=(0, 6))
+            ).pack(side=tk.LEFT, padx=(0, 8))
 
-        self.f4_net_info = tk.Frame(card_red, bg=BG_DARK, padx=8, pady=5)
-        self.f4_net_info.pack(fill=tk.X, pady=(4, 0))
+        self.f4_net_info = tk.Frame(card_red, bg=BG_DARK, padx=10, pady=8)
+        self.f4_net_info.pack(fill=tk.X, pady=(6, 0))
 
         # Tarjeta 1: Controles de Emisión
-        card_ctrl = self._crear_tarjeta(izq, " Paso 2 · Control de emisión ", acento=COLOR_VOZ, pady=4)
+        card_ctrl = self._crear_tarjeta(izq, " Paso 2 · Control de emisión ", acento=COLOR_VOZ,
+                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
         f_cfg = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_cfg.pack(fill=tk.X, pady=(0, 5))
+        f_cfg.pack(fill=tk.X, pady=(0, 6))
 
         self.var_mascara = tk.BooleanVar(value=True)
         chk_mask = tk.Checkbutton(f_cfg, text="Cifrado musical (esteganografía)",
@@ -1289,33 +1315,35 @@ class SDRModernApp(tk.Tk):
             card_ctrl, text="● Tráfico camuflado (Máscara musical ON)",
             font=("Segoe UI", 8, "bold"), fg=ACCENT, bg=BG_CARD
         )
-        self.lbl_estado_mask.pack(anchor="w", pady=(0, 6))
+        self.lbl_estado_mask.pack(anchor="w", pady=(2, 10))
 
         f_btns = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_btns.pack(fill=tk.X)
+        f_btns.pack(fill=tk.X, pady=(4, 0))
 
         self.btn_iniciar_tx = ttk.Button(f_btns, text="▶ Iniciar transmisión", style="Purple.TButton",
                                          command=self._iniciar_transmision_live)
-        self.btn_iniciar_tx.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        self.btn_iniciar_tx.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
 
         self.btn_detener_tx = ttk.Button(f_btns, text="■ Detener", style="Stop.TButton",
                                          command=self._detener_transmision_live, state=tk.DISABLED)
         self.btn_detener_tx.pack(side=tk.RIGHT)
 
         # Tarjeta 2: Monitor de Terminal de Datagramas en Vivo
-        card_feed = self._crear_tarjeta(izq, " Paso 3 · Tráfico en vivo ", acento="#4F46E5", pady=4)
+        card_feed = self._crear_tarjeta(izq, " Paso 3 · Tráfico en vivo ", acento="#4F46E5",
+                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
-        self.feed_terminal = tk.Text(card_feed, height=5, bg=BG_INNER, fg="#4F46E5",
-                                     font=("Consolas", 8), bd=0, padx=6, pady=4, wrap=tk.NONE)
+        self.feed_terminal = tk.Text(card_feed, height=6, bg=BG_INNER, fg="#4F46E5",
+                                     font=("Consolas", 9), bd=0, padx=8, pady=6, wrap=tk.NONE)
         self.feed_terminal.pack(fill=tk.BOTH, expand=True)
         self.feed_terminal.insert(tk.END, "[SDR-NET] Esperando inicio de transmisión...\n[CONFIG] Puerto UDP 5005 | MTU=1500B | Bloque=987B\n")
         self.feed_terminal.config(state=tk.DISABLED)
 
         # Tarjeta 3: Telemetría de Red en Vivo (KPIs)
-        card_kpis = self._crear_tarjeta(izq, " Métricas de red (RFC 3550) ", acento=COLOR_REC, pady=4)
+        card_kpis = self._crear_tarjeta(izq, " Métricas de red (RFC 3550) ", acento=COLOR_REC,
+                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
         self.prog_tx = ttk.Progressbar(card_kpis, orient=tk.HORIZONTAL, mode="determinate")
-        self.prog_tx.pack(fill=tk.X, pady=(0, 5))
+        self.prog_tx.pack(fill=tk.X, pady=(0, 8))
 
         f_grid = tk.Frame(card_kpis, bg=BG_CARD)
         f_grid.pack(fill=tk.X)
@@ -1327,42 +1355,43 @@ class SDRModernApp(tk.Tk):
             ("JITTER", "lbl_kpi_jit"),
             ("VELOCIDAD", "lbl_kpi_kbps")
         ]):
-            box = tk.Frame(f_grid, bg=BG_INNER, padx=4, pady=4)
-            box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-            tk.Label(box, text=titulo, font=("Segoe UI", 6, "bold"), fg=TEXT_MUTED, bg=BG_INNER).pack()
-            lbl = tk.Label(box, text="--", font=("Segoe UI", 8, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
-            lbl.pack()
+            box = tk.Frame(f_grid, bg=BG_INNER, padx=6, pady=7)
+            box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+            tk.Label(box, text=titulo, font=("Segoe UI", 7, "bold"), fg=TEXT_MUTED, bg=BG_INNER).pack()
+            lbl = tk.Label(box, text="--", font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
+            lbl.pack(pady=(2, 0))
             setattr(self, attr, lbl)
 
         # Tarjeta 4: Auditoría de Interceptación (Sniffer vs Receptor)
-        card_audio = self._crear_tarjeta(izq, " Paso 4 · Auditoría de Interceptación (Sniffer) ", acento="#4F46E5", pady=4)
+        card_audio = self._crear_tarjeta(izq, " Paso 4 · Auditoría de Interceptación (Sniffer) ", acento="#4F46E5",
+                                         pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
-        f_caminos = tk.Frame(card_audio, bg=BG_INNER, padx=8, pady=6)
-        f_caminos.pack(fill=tk.X, pady=(0, 6))
+        f_caminos = tk.Frame(card_audio, bg=BG_INNER, padx=10, pady=8)
+        f_caminos.pack(fill=tk.X, pady=(0, 8))
         tk.Label(
-            f_caminos, text="Sin clave (Sniffer):  Paquete UDP ➔ Melodía 'All I Want...' (voz oculta)",
-            font=("Segoe UI", 7, "bold"), fg=COLOR_ALERT, bg=BG_INNER, anchor="w"
+            f_caminos, text="Sin clave (Sniffer):  Paquete UDP ➔ 'All I Want for Christmas Is You'",
+            font=("Segoe UI", 8, "bold"), fg=COLOR_ALERT, bg=BG_INNER, anchor="w"
         ).pack(anchor="w")
         tk.Label(
             f_caminos, text="Con clave (Receptor): Paquete UDP − Máscara ➔ Voz original limpia",
-            font=("Segoe UI", 7, "bold"), fg=COLOR_REC, bg=BG_INNER, anchor="w"
-        ).pack(anchor="w", pady=(2, 0))
+            font=("Segoe UI", 8, "bold"), fg=COLOR_REC, bg=BG_INNER, anchor="w"
+        ).pack(anchor="w", pady=(3, 0))
 
         f_play_btns = tk.Frame(card_audio, bg=BG_CARD)
         f_play_btns.pack(fill=tk.X)
 
         self.btn_play_mask = ttk.Button(f_play_btns, text="▶ Interceptar sin clave (Espía)", style="Pink.TButton",
                                         command=self._reproducir_audio_enmascarado)
-        self.btn_play_mask.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        self.btn_play_mask.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
 
         self.btn_play_rec = ttk.Button(f_play_btns, text="▶ Voz recuperada (Receptor)", style="Green.TButton",
                                        command=self._reproducir_audio_red, state=tk.DISABLED)
-        self.btn_play_rec.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0))
+        self.btn_play_rec.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(4, 0))
 
         self._on_f4_red_change()
 
         # Panel Derecho: Gráfica Canvas
-        der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=10)
+        der = tk.Frame(paned, bg=BG_DARK, padx=16, pady=14)
         paned.add(der, minsize=500)
 
         self.fig_red = Figure(figsize=(7, 5), dpi=120, facecolor=BG_CARD)
@@ -1408,7 +1437,7 @@ class SDRModernApp(tk.Tk):
         self.ax_net.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
         self.ax_net.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
 
-        self.fig_red.tight_layout(pad=2.0)
+        self.fig_red.tight_layout(pad=2.4, h_pad=2.6)
         self.canvas_red.draw()
 
     def _on_f4_red_change(self):
@@ -1432,7 +1461,7 @@ class SDRModernApp(tk.Tk):
                      text=f"Tu IP local: {self.ip_local}  |  PUERTO: {self.f4_puerto.get()}",
                      font=("Segoe UI", 8, "bold"), fg=COLOR_REC, bg=BG_DARK).pack(anchor="w")
             tk.Label(self.f4_net_info,
-                     text="Dile a tu compañera que escriba esta IP en su modo Emisor.",
+                     text="Introduce esta IP en el equipo emisor.",
                      font=("Segoe UI", 7), fg=TEXT_MUTED, bg=BG_DARK).pack(anchor="w")
             self.btn_iniciar_tx.config(text="● Escuchar en red")
 
@@ -1485,7 +1514,7 @@ class SDRModernApp(tk.Tk):
             self.feed_terminal.insert(tk.END, f"[EMISOR] Enviando datagramas UDP hacia {ip_dest}:{puerto}...\n")
         else:
             self.feed_terminal.insert(tk.END, f"[RECEPTOR] Escuchando en 0.0.0.0:{puerto} (Tu IP: {self.ip_local})\n")
-            self.feed_terminal.insert(tk.END, f"           Esperando paquetes de tu compañera...\n")
+            self.feed_terminal.insert(tk.END, f"           Esperando paquetes del equipo emisor...\n")
         self.feed_terminal.config(state=tk.DISABLED)
 
         # Resetear métricas e historial
@@ -1817,7 +1846,7 @@ class SDRModernApp(tk.Tk):
         ax2.set_xlim(0, 4.0)
         ax2.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        self.fig_red.tight_layout(pad=2.0)
+        self.fig_red.tight_layout(pad=2.4, h_pad=2.6)
         self.canvas_red.draw()
 
     def _reproducir_audio_enmascarado(self):
@@ -1827,9 +1856,9 @@ class SDRModernApp(tk.Tk):
             sig = self.mascara[:len(self.voz)]
         else:
             return
-        self._log_f4("[ESPÍA] Interceptando paquetes SIN clave: solo se escucha 'All I Want for Christmas' (voz oculta).")
+        self._log_f4("[ESPÍA] Interceptando paquetes SIN clave: solo se escucha 'All I Want for Christmas Is You' (voz oculta).")
         self._graficar_auditoria_red(sig, "Sniffer (Sin clave) — Señal Enmascarada en Red", COLOR_ALERT)
-        self.reproducir_audio(sig)
+        self.reproducir_audio(self._preparar_audio_espia(sig))
 
     def _reproducir_audio_red(self):
         if self.audio_recibido_red is not None:
@@ -1955,21 +1984,22 @@ class SDRModernApp(tk.Tk):
         paned = tk.PanedWindow(self.tab_fase5, orient=tk.HORIZONTAL, bg=BG_DARK, bd=0, sashwidth=4)
         paned.pack(fill=tk.BOTH, expand=True, pady=5)
 
-        izq = self._crear_panel_izq_scroll(paned, width=445)
+        izq = self._crear_panel_izq_scroll(paned, width=485)
 
         tk.Label(izq, text="Fase 5: Radio AM/FM en Vivo por Red UDP", font=("Segoe UI", 12, "bold"),
                  fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w")
         tk.Label(
             izq,
             text="Qué enseña esta pestaña: tu voz se modula (AM o FM) bloque a bloque, viaja por la red en paquetes UDP y el receptor la reconstruye al instante.",
-            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=400, justify="left"
-        ).pack(anchor="w", pady=(2, 6))
+            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_DARK, wraplength=435, justify="left"
+        ).pack(anchor="w", pady=(4, 12))
 
         # Tarjeta 0: Modo de Red (Local vs PC a PC)
-        card_red = self._crear_tarjeta(izq, " Paso 1 · Conexión de red ", acento="#4F46E5", pady=4)
+        card_red = self._crear_tarjeta(izq, " Paso 1 · Conexión de red ", acento="#4F46E5",
+                                       pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
         f_roles = tk.Frame(card_red, bg=BG_CARD)
-        f_roles.pack(fill=tk.X)
+        f_roles.pack(fill=tk.X, pady=(0, 6))
 
         for txt, val, col in [
             ("Local (1 PC)", "LOCAL", TEXT_WHITE),
@@ -1980,38 +2010,39 @@ class SDRModernApp(tk.Tk):
                 f_roles, text=txt, variable=self.f5_modo_red, value=val,
                 command=self._on_f5_red_change, font=("Segoe UI", 8, "bold"),
                 fg=col, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE
-            ).pack(side=tk.LEFT, padx=(0, 6))
+            ).pack(side=tk.LEFT, padx=(0, 8))
 
-        self.f5_net_info = tk.Frame(card_red, bg=BG_DARK, padx=8, pady=5)
-        self.f5_net_info.pack(fill=tk.X, pady=(4, 0))
+        self.f5_net_info = tk.Frame(card_red, bg=BG_DARK, padx=10, pady=8)
+        self.f5_net_info.pack(fill=tk.X, pady=(6, 0))
 
         # Tarjeta 1: Controles del Modulador SDR
-        card_ctrl = self._crear_tarjeta(izq, " Paso 2 · Modulación y envío ", acento=COLOR_AM, pady=4)
+        card_ctrl = self._crear_tarjeta(izq, " Paso 2 · Modulación y envío ", acento=COLOR_AM,
+                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
         f_modos = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_modos.pack(fill=tk.X, pady=(0, 4))
+        f_modos.pack(fill=tk.X, pady=(0, 8))
 
         tk.Radiobutton(f_modos, text="FM (Frecuencia)", variable=self.f5_modo, value="FM",
                        command=self._on_f5_modo_change, font=("Segoe UI", 8, "bold"),
-                       fg=COLOR_FM, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE).pack(side=tk.LEFT, padx=(0, 12))
+                       fg=COLOR_FM, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE).pack(side=tk.LEFT, padx=(0, 14))
         tk.Radiobutton(f_modos, text="AM (Amplitud)", variable=self.f5_modo, value="AM",
                        command=self._on_f5_modo_change, font=("Segoe UI", 8, "bold"),
                        fg=COLOR_AM, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE).pack(side=tk.LEFT)
 
         f_params = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_params.pack(fill=tk.X, pady=2)
+        f_params.pack(fill=tk.X, pady=(4, 8))
 
         tk.Label(f_params, text="Portadora fc (Hz):", font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD).pack(side=tk.LEFT)
         self.f5_fc_spin = ttk.Spinbox(f_params, from_=2000, to=18000, increment=500, textvariable=self.f5_fc, width=7)
-        self.f5_fc_spin.pack(side=tk.LEFT, padx=(4, 10))
+        self.f5_fc_spin.pack(side=tk.LEFT, padx=(6, 12))
 
         self.f5_param_lbl = tk.Label(f_params, text="kf (Hz):", font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD)
         self.f5_param_lbl.pack(side=tk.LEFT)
         self.f5_param_spin = ttk.Spinbox(f_params, from_=0.1, to=8000, increment=100, textvariable=self.f5_param, width=7)
-        self.f5_param_spin.pack(side=tk.LEFT, padx=(4, 0))
+        self.f5_param_spin.pack(side=tk.LEFT, padx=(6, 0))
 
         f_opt = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_opt.pack(fill=tk.X, pady=3)
+        f_opt.pack(fill=tk.X, pady=(4, 8))
 
         chk_perd = tk.Checkbutton(f_opt, text="Simular pérdida de paquete #25 (PLC)",
                                   variable=self.f5_sim_perdida, font=("Segoe UI", 8),
@@ -2019,30 +2050,32 @@ class SDRModernApp(tk.Tk):
         chk_perd.pack(side=tk.LEFT)
 
         f_btns = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_btns.pack(fill=tk.X, pady=(4, 0))
+        f_btns.pack(fill=tk.X, pady=(6, 0))
 
         self.btn_f5_iniciar = ttk.Button(f_btns, text="▶ Transmitir y demodular", style="Purple.TButton",
                                          command=self._iniciar_f5)
-        self.btn_f5_iniciar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        self.btn_f5_iniciar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
 
         self.btn_f5_detener = ttk.Button(f_btns, text="■ Detener", style="Stop.TButton",
                                          command=self._detener_f5, state=tk.DISABLED)
         self.btn_f5_detener.pack(side=tk.RIGHT)
 
         # Tarjeta 2: Monitor de Terminal
-        card_feed = self._crear_tarjeta(izq, " Paso 3 · Registro y métricas ", acento="#4F46E5", pady=4)
+        card_feed = self._crear_tarjeta(izq, " Paso 3 · Registro y métricas ", acento="#4F46E5",
+                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
-        self.f5_terminal = tk.Text(card_feed, height=5, bg=BG_TERMINAL, fg="#4F46E5",
-                                   font=("Consolas", 8), bd=0, padx=6, pady=4, wrap=tk.NONE)
+        self.f5_terminal = tk.Text(card_feed, height=6, bg=BG_TERMINAL, fg="#4F46E5",
+                                   font=("Consolas", 9), bd=0, padx=8, pady=6, wrap=tk.NONE)
         self.f5_terminal.pack(fill=tk.BOTH, expand=True)
         self.f5_terminal.insert(tk.END, "[SDR-F5] Elige modo de red y pulsa el botón para iniciar...\n")
         self.f5_terminal.config(state=tk.DISABLED)
 
         # Tarjeta 3: Telemetría y Fidelidad
-        card_kpis = self._crear_tarjeta(izq, " Resumen de transmisión ", acento=COLOR_REC, pady=4)
+        card_kpis = self._crear_tarjeta(izq, " Resumen de transmisión ", acento=COLOR_REC,
+                                        pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
         self.f5_prog = ttk.Progressbar(card_kpis, orient=tk.HORIZONTAL, mode="determinate")
-        self.f5_prog.pack(fill=tk.X, pady=(0, 5))
+        self.f5_prog.pack(fill=tk.X, pady=(0, 8))
 
         f_grid = tk.Frame(card_kpis, bg=BG_CARD)
         f_grid.pack(fill=tk.X)
@@ -2054,35 +2087,36 @@ class SDRModernApp(tk.Tk):
             ("JITTER", "lbl_f5_kpi_jit"),
             ("CALIDAD SNR", "lbl_f5_kpi_snr")
         ]):
-            box = tk.Frame(f_grid, bg=BG_INNER, padx=4, pady=4)
-            box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-            tk.Label(box, text=titulo, font=("Segoe UI", 6, "bold"), fg=TEXT_MUTED, bg=BG_INNER).pack()
-            lbl = tk.Label(box, text="--", font=("Segoe UI", 8, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
-            lbl.pack()
+            box = tk.Frame(f_grid, bg=BG_INNER, padx=6, pady=7)
+            box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+            tk.Label(box, text=titulo, font=("Segoe UI", 7, "bold"), fg=TEXT_MUTED, bg=BG_INNER).pack()
+            lbl = tk.Label(box, text="--", font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
+            lbl.pack(pady=(2, 0))
             setattr(self, attr, lbl)
 
         # Tarjeta 4: Escucha y Verificación
-        card_audio = self._crear_tarjeta(izq, " Paso 4 · Escuchar resultado ", acento="#4F46E5", pady=4)
+        card_audio = self._crear_tarjeta(izq, " Paso 4 · Escuchar resultado ", acento="#4F46E5",
+                                         pady=8, title_size=10, inner_pad=(16, 14), hdr_pady=10)
 
         f_play_btns = tk.Frame(card_audio, bg=BG_CARD)
         f_play_btns.pack(fill=tk.X)
 
         self.btn_f5_play_orig = ttk.Button(f_play_btns, text="▶ 1. Original", style="Blue.TButton",
                                            command=self._reproducir_f5_orig)
-        self.btn_f5_play_orig.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        self.btn_f5_play_orig.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
 
         self.btn_f5_play_mod = ttk.Button(f_play_btns, text="▶ 2. En red", style="Pink.TButton",
                                           command=self._reproducir_f5_mod, state=tk.DISABLED)
-        self.btn_f5_play_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        self.btn_f5_play_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
 
         self.btn_f5_play_rec = ttk.Button(f_play_btns, text="▶ 3. Recuperada", style="Green.TButton",
                                           command=self._reproducir_f5_rec, state=tk.DISABLED)
-        self.btn_f5_play_rec.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        self.btn_f5_play_rec.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
 
         self._on_f5_red_change()
 
         # Panel Derecho: Canvas Matplotlib (3 subplots)
-        der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=10)
+        der = tk.Frame(paned, bg=BG_DARK, padx=16, pady=14)
         paned.add(der, minsize=500)
 
         self.fig_f5 = Figure(figsize=(7, 5.5), dpi=120, facecolor=BG_CARD)
@@ -2114,7 +2148,7 @@ class SDRModernApp(tk.Tk):
                      text=f"Tu IP local: {self.ip_local}  |  PUERTO: {self.f5_puerto.get()}",
                      font=("Segoe UI", 8, "bold"), fg=COLOR_REC, bg=BG_DARK).pack(anchor="w")
             tk.Label(self.f5_net_info,
-                     text="Dile a tu compañera que escriba esta IP en su modo Emisor.",
+                     text="Introduce esta IP en el equipo emisor.",
                      font=("Segoe UI", 7), fg=TEXT_MUTED, bg=BG_DARK).pack(anchor="w")
             self.btn_f5_iniciar.config(text="● Escuchar en red")
 
@@ -2138,7 +2172,7 @@ class SDRModernApp(tk.Tk):
         t_ms = (np.arange(i0, i1) / FS) * 1000
         self.ax_f5_tiempo.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.85, lw=1.2, label="Voz Original")
         self.ax_f5_tiempo.set_title("1. Forma de onda: Original vs Recuperada",
-                                    fontsize=9, fontweight="bold", color=TEXT_WHITE)
+                                    fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
         self.ax_f5_tiempo.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_tiempo.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_tiempo.set_ylim(-1.15, 1.15)
@@ -2147,7 +2181,7 @@ class SDRModernApp(tk.Tk):
 
         # Subplot 2: Espectro modulado
         self.ax_f5_espectro_mod.set_title(f"2. Espectro {modo} en red (fc = {fc/1000:.1f} kHz)",
-                                          fontsize=9, fontweight="bold", color=TEXT_WHITE)
+                                          fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
         self.ax_f5_espectro_mod.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_espectro_mod.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_espectro_mod.set_xlim(0, 24)
@@ -2158,7 +2192,7 @@ class SDRModernApp(tk.Tk):
 
         # Subplot 3: Espectro recuperado
         self.ax_f5_espectro_rec.set_title("3. Espectro de voz recuperada (0 - 8 kHz)",
-                                          fontsize=9, fontweight="bold", color=TEXT_WHITE)
+                                          fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
         self.ax_f5_espectro_rec.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_espectro_rec.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_espectro_rec.set_xlim(0, 8)
@@ -2167,7 +2201,7 @@ class SDRModernApp(tk.Tk):
                                      color=TEXT_MUTED, fontsize=8, ha="center", va="center")
         self.ax_f5_espectro_rec.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        self.fig_f5.tight_layout(pad=2.0)
+        self.fig_f5.tight_layout(pad=2.4, h_pad=2.8)
         self.canvas_f5.draw()
 
     def _on_f5_modo_change(self):
@@ -2212,7 +2246,7 @@ class SDRModernApp(tk.Tk):
         else:
             puerto = int(self.f5_puerto.get())
             self.f5_terminal.insert(tk.END, f"[F5-RECEPTOR] Escuchando en 0.0.0.0:{puerto} (Tu IP: {self.ip_local})\n")
-            self.f5_terminal.insert(tk.END, f"              Esperando paquetes de tu compañera... (Pulsa Detener para cancelar)\n")
+            self.f5_terminal.insert(tk.END, f"              Esperando paquetes del equipo emisor... (Pulsa Detener para cancelar)\n")
         self.f5_terminal.config(state=tk.DISABLED)
 
         self.f5_hist_seqs.clear()
@@ -2548,7 +2582,7 @@ class SDRModernApp(tk.Tk):
         ax1.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.55, lw=1.6, label="Voz Original")
         ax1.plot(t_ms, audio_recuperado[i0:i1], color=COLOR_REC, lw=1.1, label=f"Voz {modo} Recuperada (SNR {snr_db:+.1f} dB)")
         ax1.set_title(f"1. Forma de Onda: Voz Original vs {modo} Recuperada por Red UDP",
-                      fontsize=9, fontweight="bold", color=TEXT_WHITE)
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
         ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylim(-1.15, 1.15)
@@ -2561,7 +2595,7 @@ class SDRModernApp(tk.Tk):
         freqs_m = np.fft.rfftfreq(N_m, 1 / FS) / 1000
         ax2.plot(freqs_m, mags_m, color=col, lw=0.9, label=f"Señal {modo} en Red")
         ax2.set_title(f"2. Espectro {modo} en tránsito por UDP",
-                      fontsize=9, fontweight="bold", color=TEXT_WHITE)
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
         ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         ax2.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
         ax2.set_xlim(0, 24)
@@ -2574,14 +2608,14 @@ class SDRModernApp(tk.Tk):
         freqs_r = np.fft.rfftfreq(N_r, 1 / FS) / 1000
         ax3.plot(freqs_r, mags_r, color=COLOR_REC, lw=0.9, label="Voz Demodulada")
         ax3.set_title("3. Espectro de voz recuperada (filtro paso-bajo)",
-                      fontsize=9, fontweight="bold", color=TEXT_WHITE)
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=10)
         ax3.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         ax3.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
         ax3.set_xlim(0, 8)
         ax3.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
         ax3.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
 
-        self.fig_f5.tight_layout(pad=2.0)
+        self.fig_f5.tight_layout(pad=2.4, h_pad=2.8)
         self.canvas_f5.draw()
 
     def _cancelar_f5(self):
@@ -2638,7 +2672,8 @@ class SDRModernApp(tk.Tk):
         self.fm_rec_ruido = demodular_fm(self.fm_canal_ruido)
 
         dur_s = len(self.voz) / FS
-        self.mascara = cargar_mascara_musical(duracion_s=dur_s + 2.0, fs=FS, ruta_wav="mascara_musical.wav")
+        ruta_mascara = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mascara_musical.wav")
+        self.mascara = cargar_mascara_musical(duracion_s=dur_s + 2.0, fs=FS, ruta_wav=ruta_mascara)
 
         self.btn_grabar_voz.config(text="● Grabar voz (4s)", state=tk.NORMAL)
         self.lbl_header_sub.config(
@@ -2662,13 +2697,13 @@ class SDRModernApp(tk.Tk):
         self._on_voz_actualizada(voz, "audio_original.wav")
 
     # ────────────────────────────────────────────────────────────
-    # PESTAÑA 6: ARQUITECTURA DE RED Y PROTOCOLO PROPIO (VISUAL)
+    # PESTAÑA 4: ARQUITECTURA DE RED Y PROTOCOLO PROPIO (VISUAL)
     # ────────────────────────────────────────────────────────────
     def _crear_tab_protocolo(self):
         sc_canvas = tk.Canvas(self.tab_proto, bg=BG_DARK, highlightthickness=0, bd=0)
         sc_canvas.pack(fill=tk.BOTH, expand=True)
 
-        cont = tk.Frame(sc_canvas, bg=BG_DARK, padx=20, pady=14)
+        cont = tk.Frame(sc_canvas, bg=BG_DARK, padx=28, pady=20)
         win = sc_canvas.create_window((0, 0), window=cont, anchor="nw")
         cont.bind("<Configure>", lambda e: sc_canvas.configure(scrollregion=sc_canvas.bbox("all")))
         sc_canvas.bind("<Configure>", lambda e: sc_canvas.itemconfig(win, width=e.width))
@@ -2677,19 +2712,22 @@ class SDRModernApp(tk.Tk):
 
         tk.Label(
             cont, text="Arquitectura de Red y Protocolo Propio (Pila TCP/IP)",
-            font=("Segoe UI", 13, "bold"), fg=TEXT_WHITE, bg=BG_DARK
-        ).pack(anchor="w", pady=(0, 12))
+            font=("Segoe UI", 16, "bold"), fg=TEXT_WHITE, bg=BG_DARK
+        ).pack(anchor="w", pady=(2, 16))
 
-        # Layout 2 columnas: Izquierda Pila TCP/IP (vertical), Derecha Explicación Técnica
+        # Layout 2 columnas amplias: Izquierda Pila TCP/IP (vertical), Derecha Explicación Técnica
         f_main = tk.Frame(cont, bg=BG_DARK)
         f_main.pack(fill=tk.BOTH, expand=True)
-        f_main.grid_columnconfigure(0, minsize=405, weight=0)
-        f_main.grid_columnconfigure(1, weight=1)
+        f_main.grid_columnconfigure(0, minsize=480, weight=2)
+        f_main.grid_columnconfigure(1, weight=3)
 
         f_izq = tk.Frame(f_main, bg=BG_DARK)
-        f_izq.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        f_izq.grid(row=0, column=0, sticky="nsew", padx=(0, 22))
 
-        c_pila = self._crear_tarjeta(f_izq, "Pila de Protocolos (Encapsulación)", acento=ACCENT, pady=0)
+        c_pila = self._crear_tarjeta(
+            f_izq, "Pila de Protocolos (Encapsulación)", acento=ACCENT,
+            pady=0, title_size=11, inner_pad=(18, 16), hdr_pady=12
+        )
 
         capas_pila = [
             ("CAPA4", "Capa 4 · Aplicación", "1.055 B", "#4F46E5", [
@@ -2708,30 +2746,30 @@ class SDRModernApp(tk.Tk):
         self.proto_pila_items = {}
         for idx, (cid, tit, total_txt, col, bloques_bar) in enumerate(capas_pila):
             row_f = tk.Frame(c_pila, bg=BG_INNER, highlightbackground=BORDER_CARD,
-                             highlightthickness=1, padx=10, pady=9, cursor="hand2")
+                             highlightthickness=1, padx=14, pady=16, cursor="hand2")
             row_f.pack(fill=tk.X)
 
-            bar = tk.Frame(row_f, bg=col, width=5)
-            bar.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 9))
+            bar = tk.Frame(row_f, bg=col, width=6)
+            bar.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 12))
 
             txt_f = tk.Frame(row_f, bg=BG_INNER, cursor="hand2")
             txt_f.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
             top_f = tk.Frame(txt_f, bg=BG_INNER, cursor="hand2")
             top_f.pack(fill=tk.X)
-            lbl_t = tk.Label(top_f, text=tit, font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_INNER, cursor="hand2")
+            lbl_t = tk.Label(top_f, text=tit, font=("Segoe UI", 11, "bold"), fg=TEXT_WHITE, bg=BG_INNER, cursor="hand2")
             lbl_t.pack(side=tk.LEFT)
-            lbl_tot = tk.Label(top_f, text=total_txt, font=("Consolas", 8, "bold"),
-                               fg=col, bg=BG_CARD, padx=6, pady=1, cursor="hand2")
+            lbl_tot = tk.Label(top_f, text=total_txt, font=("Consolas", 10, "bold"),
+                               fg=col, bg=BG_CARD, padx=8, pady=2, cursor="hand2")
             lbl_tot.pack(side=tk.RIGHT)
 
             bar_f = tk.Frame(txt_f, bg=BG_INNER, cursor="hand2")
-            bar_f.pack(fill=tk.X, pady=(6, 0))
+            bar_f.pack(fill=tk.X, pady=(9, 0))
             click_widgets = [row_f, bar, txt_f, top_f, lbl_t, lbl_tot, bar_f]
             for b_txt, b_col in bloques_bar:
-                pill = tk.Label(bar_f, text=b_txt, font=("Consolas", 7, "bold"),
-                                fg="white", bg=b_col, padx=5, pady=2, cursor="hand2")
-                pill.pack(side=tk.LEFT, padx=(0, 3))
+                pill = tk.Label(bar_f, text=b_txt, font=("Consolas", 9, "bold"),
+                                fg="white", bg=b_col, padx=7, pady=4, cursor="hand2")
+                pill.pack(side=tk.LEFT, padx=(0, 5))
                 click_widgets.append(pill)
 
             self.proto_pila_items[cid] = (row_f, txt_f, top_f, bar_f, lbl_t, col)
@@ -2739,8 +2777,8 @@ class SDRModernApp(tk.Tk):
                 w_click.bind("<Button-1>", lambda e, c=cid: self._mostrar_capa_proto(c))
 
             if idx < len(capas_pila) - 1:
-                tk.Label(c_pila, text="⬇", font=("Segoe UI", 10, "bold"),
-                         fg=TEXT_MUTED, bg=BG_CARD).pack(pady=2)
+                tk.Label(c_pila, text="⬇", font=("Segoe UI", 13, "bold"),
+                         fg=TEXT_MUTED, bg=BG_CARD).pack(pady=6)
 
         # Columna Derecha: Panel de Explicación Técnica
         self.f_capa_contenido = tk.Frame(f_main, bg=BG_DARK)
@@ -2778,29 +2816,37 @@ class SDRModernApp(tk.Tk):
 
     def _render_capa_aplicacion(self, parent):
         # Bloque 1: Optimización de carga
-        c_opt = self._crear_tarjeta(parent, "Capa 4 · Aplicación — Optimización de carga", acento=COLOR_REC, pady=0)
+        c_opt = self._crear_tarjeta(
+            parent, "Capa 4 · Aplicación — Optimización de carga", acento=COLOR_REC,
+            pady=0, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
         f_flujo = tk.Frame(c_opt, bg=BG_CARD)
-        f_flujo.pack(fill=tk.X, pady=(2, 8))
+        f_flujo.pack(fill=tk.X, pady=(2, 12))
         for idx, (tit_b, sub_b, col_b) in enumerate([
             ("Voz float32", "512 muestras · 2.048 B", "#0F172A"),
             ("Cuantización int16", "512 muestras · 1.024 B", "#059669"),
             ("Ahorro 50% BW", "~768 kbps sin pérdida audible", "#4F46E5"),
         ]):
-            box = tk.Frame(f_flujo, bg=BG_INNER, highlightbackground=col_b, highlightthickness=1.5, padx=10, pady=7)
+            box = tk.Frame(f_flujo, bg=BG_INNER, highlightbackground=col_b, highlightthickness=1.5, padx=14, pady=12)
             box.pack(side=tk.LEFT, fill=tk.X, expand=True)
-            tk.Label(box, text=tit_b, font=("Segoe UI", 9, "bold"), fg=col_b, bg=BG_INNER).pack(anchor="w")
-            tk.Label(box, text=sub_b, font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_INNER).pack(anchor="w")
+            tk.Label(box, text=tit_b, font=("Segoe UI", 11, "bold"), fg=col_b, bg=BG_INNER).pack(anchor="w")
+            tk.Label(box, text=sub_b, font=("Segoe UI", 10), fg=TEXT_SEC, bg=BG_INNER).pack(anchor="w", pady=(2, 0))
             if idx < 2:
-                tk.Label(f_flujo, text=" ➔ ", font=("Segoe UI", 11, "bold"), fg=ACCENT, bg=BG_CARD).pack(side=tk.LEFT, padx=2)
+                tk.Label(f_flujo, text=" ➔ ", font=("Segoe UI", 13, "bold"), fg=ACCENT, bg=BG_CARD).pack(side=tk.LEFT, padx=4)
 
-        tk.Label(
+        lbl_opt = tk.Label(
             c_opt,
             text="Conversión float32 ➔ int16 (512 muestras = 1.024 B), reduciendo el ancho de banda al 50% (~768 kbps) sin pérdida audible.",
-            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=680, justify="left"
-        ).pack(anchor="w")
+            font=("Segoe UI", 10), fg=TEXT_SEC, bg=BG_CARD, justify="left"
+        )
+        lbl_opt.pack(anchor="w", fill=tk.X)
+        self._auto_wrap(lbl_opt)
 
         # Bloque 2: Cabecera binaria (struct.pack Big-Endian '!')
-        c_hdr = self._crear_tarjeta(parent, "Cabecera binaria (struct.pack Big-Endian '!') — 31 B", acento=ACCENT, pady=10)
+        c_hdr = self._crear_tarjeta(
+            parent, "Cabecera binaria (struct.pack Big-Endian '!') — 31 B", acento=ACCENT,
+            pady=14, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
         campos = [
             ("Magic", "4 B", "#4F46E5",
              "'SDR5' / 'SDR1' / 'SDRM'. Filtra y descarta tráfico ajeno al instante."),
@@ -2812,129 +2858,176 @@ class SDRModernApp(tk.Tk):
              "Autoconfiguración Zero-Config (AM/FM, fc, ka/kf, flag mask de esteganografía y m_code=99 fin de emisión)."),
         ]
         f_grid = tk.Frame(c_hdr, bg=BG_CARD)
-        f_grid.pack(fill=tk.X, pady=(2, 2))
+        f_grid.pack(fill=tk.BOTH, expand=True, pady=(4, 2))
         f_grid.grid_columnconfigure(0, weight=1, uniform="h2")
         f_grid.grid_columnconfigure(1, weight=1, uniform="h2")
 
         for idx, (nombre, tam, col, desc) in enumerate(campos):
             r, c_col = divmod(idx, 2)
-            cell = tk.Frame(f_grid, bg=BG_INNER, highlightbackground=BORDER_CARD, highlightthickness=1, padx=10, pady=8)
-            pad_x = (0, 5) if c_col == 0 else (5, 0)
-            cell.grid(row=r, column=c_col, sticky="nsew", padx=pad_x, pady=(0, 8))
+            cell = tk.Frame(f_grid, bg=BG_INNER, highlightbackground=BORDER_CARD, highlightthickness=1, padx=14, pady=12)
+            pad_x = (0, 7) if c_col == 0 else (7, 0)
+            cell.grid(row=r, column=c_col, sticky="nsew", padx=pad_x, pady=(0, 12))
 
             top = tk.Frame(cell, bg=BG_INNER)
             top.pack(fill=tk.X)
-            tk.Label(top, text=nombre, font=("Segoe UI", 9, "bold"), fg=col, bg=BG_INNER).pack(side=tk.LEFT)
-            tk.Label(top, text=tam, font=("Consolas", 8, "bold"), fg="white", bg=col, padx=6, pady=1).pack(side=tk.RIGHT)
+            tk.Label(top, text=nombre, font=("Segoe UI", 11, "bold"), fg=col, bg=BG_INNER).pack(side=tk.LEFT)
+            tk.Label(top, text=tam, font=("Consolas", 10, "bold"), fg="white", bg=col, padx=8, pady=2).pack(side=tk.RIGHT)
 
-            tk.Label(
-                cell, text=desc, font=("Segoe UI", 8), fg=TEXT_WHITE, bg=BG_INNER,
-                wraplength=300, justify="left"
-            ).pack(anchor="w", pady=(5, 0))
+            lbl_d = tk.Label(
+                cell, text=desc, font=("Segoe UI", 10), fg=TEXT_WHITE, bg=BG_INNER, justify="left"
+            )
+            lbl_d.pack(anchor="w", fill=tk.X, pady=(8, 0))
+            self._auto_wrap(lbl_d, pad=28, min_w=200)
 
     def _render_capa_transporte(self, parent):
         # 1. UDP vs TCP
-        k1 = self._crear_tarjeta(parent, "Capa 3 · Transporte — UDP (SOCK_DGRAM) vs TCP", acento=COLOR_REC, pady=0)
-        tk.Label(k1, text="● Baja latencia · Cero Head-of-Line Blocking", font=("Segoe UI", 9, "bold"),
-                 fg=COLOR_REC, bg=BG_CARD).pack(anchor="w", pady=(0, 4))
-        tk.Label(
+        k1 = self._crear_tarjeta(
+            parent, "Capa 3 · Transporte — UDP (SOCK_DGRAM) vs TCP", acento=COLOR_REC,
+            pady=0, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
+        tk.Label(k1, text="● Baja latencia · Cero Head-of-Line Blocking", font=("Segoe UI", 11, "bold"),
+                 fg=COLOR_REC, bg=BG_CARD).pack(anchor="w", pady=(0, 6))
+        lbl_k1 = tk.Label(
             k1,
             text="Sin conexión ni esperas por ACK para evitar bloqueos por retransmisión (Head-of-Line Blocking) en voz en tiempo real.",
-            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=680, justify="left"
-        ).pack(anchor="w")
+            font=("Segoe UI", 10), fg=TEXT_SEC, bg=BG_CARD, justify="left"
+        )
+        lbl_k1.pack(anchor="w", fill=tk.X)
+        self._auto_wrap(lbl_k1)
 
         # 2. Recuperación ante pérdidas (PLC) y Jitter
-        k2 = self._crear_tarjeta(parent, "Recuperación ante pérdidas (PLC) y Jitter", acento=COLOR_AM, pady=10)
+        k2 = self._crear_tarjeta(
+            parent, "Recuperación ante pérdidas (PLC) y Jitter", acento=COLOR_AM,
+            pady=14, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
         f_plc = tk.Frame(k2, bg=BG_CARD)
-        f_plc.pack(fill=tk.X, pady=(2, 8))
+        f_plc.pack(fill=tk.X, pady=(4, 12))
         for idx, (tit_b, sub_b, col_b) in enumerate([
             ("Bloque #14", "Recibido OK", COLOR_REC),
             ("Bloque #15 Perdido ➔ Repite #14 atenuado", "Packet Loss Concealment (PLC)", COLOR_AM),
             ("Bloque #16", "Recibido OK", COLOR_REC),
         ]):
-            b = tk.Frame(f_plc, bg=BG_INNER, highlightbackground=col_b, highlightthickness=1.5, padx=10, pady=7)
+            b = tk.Frame(f_plc, bg=BG_INNER, highlightbackground=col_b, highlightthickness=1.5, padx=14, pady=12)
             b.pack(side=tk.LEFT, fill=tk.X, expand=True)
-            tk.Label(b, text=tit_b, font=("Consolas", 8, "bold"), fg=col_b, bg=BG_INNER).pack(anchor="w")
-            tk.Label(b, text=sub_b, font=("Segoe UI", 7), fg=TEXT_SEC, bg=BG_INNER).pack(anchor="w")
+            tk.Label(b, text=tit_b, font=("Consolas", 10, "bold"), fg=col_b, bg=BG_INNER).pack(anchor="w")
+            tk.Label(b, text=sub_b, font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_INNER).pack(anchor="w", pady=(2, 0))
             if idx < 2:
-                tk.Label(f_plc, text=" ➔ ", font=("Segoe UI", 11, "bold"), fg=ACCENT, bg=BG_CARD).pack(side=tk.LEFT, padx=2)
+                tk.Label(f_plc, text=" ➔ ", font=("Segoe UI", 13, "bold"), fg=ACCENT, bg=BG_CARD).pack(side=tk.LEFT, padx=4)
 
-        tk.Label(
+        lbl_k2 = tk.Label(
             k2,
             text="● Cálculo continuo de Jitter (RFC 3550) en ms a partir de las marcas temporales.",
-            font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_CARD
-        ).pack(anchor="w")
+            font=("Segoe UI", 11, "bold"), fg=TEXT_WHITE, bg=BG_CARD, justify="left"
+        )
+        lbl_k2.pack(anchor="w", fill=tk.X)
+        self._auto_wrap(lbl_k2)
 
         # 3. Control de Flujo
-        k3 = self._crear_tarjeta(parent, "Control de Flujo y Socket", acento=ACCENT, pady=0)
-        tk.Label(k3, text="● Pacing: 10 ms/paquete   |   SO_RCVBUF = 1 MB", font=("Segoe UI", 9, "bold"),
-                 fg=ACCENT, bg=BG_CARD).pack(anchor="w", pady=(0, 4))
-        tk.Label(
+        k3 = self._crear_tarjeta(
+            parent, "Control de Flujo y Socket", acento=ACCENT,
+            pady=0, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
+        tk.Label(k3, text="● Pacing: 10 ms/paquete   |   SO_RCVBUF = 1 MB", font=("Segoe UI", 11, "bold"),
+                 fg=ACCENT, bg=BG_CARD).pack(anchor="w", pady=(0, 6))
+        lbl_k3 = tk.Label(
             k3,
             text="Pacing de 10 ms/paquete (evita ráfagas en Wi-Fi/Tailscale) + búfer de recepción ampliado (SO_RCVBUF = 1 MB).",
-            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=680, justify="left"
-        ).pack(anchor="w")
+            font=("Segoe UI", 10), fg=TEXT_SEC, bg=BG_CARD, justify="left"
+        )
+        lbl_k3.pack(anchor="w", fill=tk.X)
+        self._auto_wrap(lbl_k3)
 
     def _render_capa_red(self, parent):
         # 1. Direccionamiento PC a PC
-        b1 = self._crear_tarjeta(parent, "Capa 2 · Red — Direccionamiento PC a PC (IPv4)", acento=ACCENT, pady=0)
-        pill1 = tk.Frame(b1, bg=BG_INNER, padx=12, pady=10)
-        pill1.pack(fill=tk.X, pady=(2, 8))
-        tk.Label(pill1, text=f"IP Real Detectada: {self.ip_local}  (obtener_ip_local)", font=("Segoe UI", 10, "bold"),
+        b1 = self._crear_tarjeta(
+            parent, "Capa 2 · Red — Direccionamiento PC a PC (IPv4)", acento=ACCENT,
+            pady=0, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
+        pill1 = tk.Frame(b1, bg=BG_INNER, padx=16, pady=14)
+        pill1.pack(fill=tk.X, pady=(2, 12))
+        tk.Label(pill1, text=f"IP Real Detectada: {self.ip_local}  (obtener_ip_local)", font=("Segoe UI", 11, "bold"),
                  fg=COLOR_REC, bg=BG_INNER).pack(anchor="w")
-        tk.Label(pill1, text="Socket abierto en 0.0.0.0:5005 / 0.0.0.0:5018 (Wi-Fi / Tailscale)", font=("Consolas", 9, "bold"),
-                 fg=ACCENT, bg=BG_INNER).pack(anchor="w", pady=(3, 0))
+        tk.Label(pill1, text="Socket abierto en 0.0.0.0:5005 / 0.0.0.0:5018 (Wi-Fi / Tailscale)", font=("Consolas", 10, "bold"),
+                 fg=ACCENT, bg=BG_INNER).pack(anchor="w", pady=(4, 0))
 
-        tk.Label(
+        lbl_b1 = tk.Label(
             b1,
             text="Detección automática de la IP real (obtener_ip_local(), filtrando adaptadores virtuales como VMware) y socket abierto en 0.0.0.0:5005 / 5018 para recibir por Wi-Fi o túnel Tailscale.",
-            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=680, justify="left"
-        ).pack(anchor="w")
+            font=("Segoe UI", 10), fg=TEXT_SEC, bg=BG_CARD, justify="left"
+        )
+        lbl_b1.pack(anchor="w", fill=tk.X)
+        self._auto_wrap(lbl_b1)
 
         # 2. Paquetización sin Fragmentación
-        b2 = self._crear_tarjeta(parent, "Paquetización sin Fragmentación IP", acento=COLOR_REC, pady=10)
-        f_esq = tk.Frame(b2, bg=BG_INNER, padx=12, pady=10)
-        f_esq.pack(fill=tk.X, pady=(2, 8))
+        b2 = self._crear_tarjeta(
+            parent, "Paquetización sin Fragmentación IP", acento=COLOR_REC,
+            pady=14, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
+        f_esq = tk.Frame(b2, bg=BG_INNER, padx=16, pady=14)
+        f_esq.pack(fill=tk.X, pady=(2, 12))
         tk.Label(
             f_esq,
             text="[ Cabecera IP: 20 B ] + [ UDP: 8 B ] + [ SDR5: 31 B ] + [ Audio: 1.024 B ] = 1.083 B",
-            font=("Consolas", 9, "bold"), fg=TEXT_WHITE, bg=BG_INNER
+            font=("Consolas", 10, "bold"), fg=TEXT_WHITE, bg=BG_INNER
         ).pack(anchor="w")
         tk.Label(
             f_esq,
             text="● 1 bloque = 1 paquete (datagrama IP íntegro < 1.500 B MTU)",
-            font=("Segoe UI", 9, "bold"), fg=COLOR_REC, bg=BG_INNER
-        ).pack(anchor="w", pady=(4, 0))
+            font=("Segoe UI", 11, "bold"), fg=COLOR_REC, bg=BG_INNER
+        ).pack(anchor="w", pady=(6, 0))
 
-        tk.Label(
+        lbl_b2 = tk.Label(
             b2,
             text="Cada bloque de audio (1.083 B con cabecera IP de 20 B) viaja íntegro en un único datagrama IP (1 bloque = 1 paquete), evitando el reensamblado en destino.",
-            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=680, justify="left"
-        ).pack(anchor="w")
+            font=("Segoe UI", 10), fg=TEXT_SEC, bg=BG_CARD, justify="left"
+        )
+        lbl_b2.pack(anchor="w", fill=tk.X)
+        self._auto_wrap(lbl_b2)
 
     def _render_capa_enlace_fisica(self, parent):
         # 1. Límite físico MTU (1.500 B)
-        c_mtu = self._crear_tarjeta(parent, "Capa 1 · Enlace y Física — Límite físico MTU (1.500 B)", acento=COLOR_REC, pady=0)
-        self.canvas_mtu = tk.Canvas(c_mtu, bg=BG_CARD, height=102, highlightthickness=0, bd=0)
-        self.canvas_mtu.pack(fill=tk.X, pady=(2, 4))
+        c_mtu = self._crear_tarjeta(
+            parent, "Capa 1 · Enlace y Física — Límite físico MTU (1.500 B)", acento=COLOR_REC,
+            pady=0, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
+        self.canvas_mtu = tk.Canvas(c_mtu, bg=BG_CARD, height=156, highlightthickness=0, bd=0)
+        self.canvas_mtu.pack(fill=tk.X, pady=(4, 8))
         self.canvas_mtu.bind("<Configure>", lambda e: self._dibujar_barra_mtu())
 
         self.lbl_mtu_resumen = tk.Label(
             c_mtu,
             text="Encapsulación completa dentro de la trama Ethernet / Wi-Fi 802.11 (1.083 B totales) con 417 B de margen libre.",
-            font=("Segoe UI", 9, "bold"), fg=TEXT_SEC, bg=BG_CARD, wraplength=680, justify="left"
+            font=("Segoe UI", 10, "bold"), fg=TEXT_SEC, bg=BG_CARD, justify="left"
         )
-        self.lbl_mtu_resumen.pack(anchor="w")
+        self.lbl_mtu_resumen.pack(anchor="w", fill=tk.X)
+        self._auto_wrap(self.lbl_mtu_resumen)
 
         # 2. Capa Física SDR (Simulada en Software)
-        c_sdr = self._crear_tarjeta(parent, "Capa Física SDR (Simulada en Software)", acento=COLOR_AM, pady=10)
+        c_sdr = self._crear_tarjeta(
+            parent, "Capa Física SDR (Simulada en Software)", acento=COLOR_AM,
+            pady=14, title_size=11, inner_pad=(22, 18), hdr_pady=12
+        )
+        f_phy_cards = tk.Frame(c_sdr, bg=BG_CARD)
+        f_phy_cards.pack(fill=tk.X, pady=(2, 12))
+        for idx, (tit_p, sub_p, col_p) in enumerate([
+            ("Muestreo 48 kHz", "Criterio de Nyquist (fs > 2·fmax)", "#4F46E5"),
+            ("Modulación Digital", "Portadora AM / FM analógica", COLOR_AM),
+            ("Canal Simulado", "Inyección de ruido AWGN", "#475569"),
+        ]):
+            p_box = tk.Frame(f_phy_cards, bg=BG_INNER, highlightbackground=col_p, highlightthickness=1.5, padx=12, pady=10)
+            p_box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8) if idx < 2 else (0, 0))
+            tk.Label(p_box, text=tit_p, font=("Segoe UI", 10, "bold"), fg=col_p, bg=BG_INNER).pack(anchor="w")
+            tk.Label(p_box, text=sub_p, font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_INNER).pack(anchor="w", pady=(2, 0))
+
         tk.Label(c_sdr, text="● Muestreo 48 kHz (Nyquist fs > 2·fmax) · Modulación AM/FM · Canal AWGN",
-                 font=("Segoe UI", 9, "bold"), fg=COLOR_AM, bg=BG_CARD).pack(anchor="w", pady=(0, 4))
-        tk.Label(
+                 font=("Segoe UI", 11, "bold"), fg=COLOR_AM, bg=BG_CARD).pack(anchor="w", pady=(0, 6))
+        lbl_sdr = tk.Label(
             c_sdr,
             text="Todo el procesado previo de señal —muestreo a 48 kHz respetando el criterio de Nyquist (fs > 2·fmax), modulación/demodulación analógica AM y FM sobre portadora digital y canal AWGN— representa conceptualmente la Capa Física de radio transportada sobre la red IP.",
-            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=680, justify="left"
-        ).pack(anchor="w")
+            font=("Segoe UI", 10), fg=TEXT_SEC, bg=BG_CARD, justify="left"
+        )
+        lbl_sdr.pack(anchor="w", fill=tk.X)
+        self._auto_wrap(lbl_sdr)
 
     def _dibujar_barra_mtu(self):
         c = self.canvas_mtu
@@ -2947,49 +3040,49 @@ class SDRModernApp(tk.Tk):
         cab_total = 20 + 8 + hdr_sdr
         total = cab_total + pay_b
         max_escala = 1620.0
-        pad_l, pad_r = 10, 14
+        pad_l, pad_r = 12, 16
         usable_w = w - pad_l - pad_r
 
         def x_de(b):
             return pad_l + (b / max_escala) * usable_w
 
-        y1, y2 = 30, 68
+        y1, y2 = 44, 100
         x_mtu = x_de(1500)
-        c.create_rectangle(pad_l, y1, x_mtu, y2, fill=BG_INNER, outline=BORDER_CARD, width=1)
+        c.create_rectangle(pad_l, y1, x_mtu, y2, fill=BG_INNER, outline=BORDER_CARD, width=1.5)
 
         # Etiquetas cortas (20B, 8B, 31B) con ancho mínimo secuencial sin solapamiento
         hdr_specs = [
-            ("20B", "#64748B", 38),
-            ("8B", "#475569", 32),
-            ("31B", ACCENT, 40),
+            ("20B", "#64748B", 48),
+            ("8B", "#475569", 42),
+            ("31B", ACCENT, 52),
         ]
         x_cur = pad_l
         for txt, col, min_w in hdr_specs:
             xa = x_cur
             xb = xa + min_w
-            c.create_rectangle(xa, y1, xb, y2, fill=col, outline=BG_CARD, width=1.5)
+            c.create_rectangle(xa, y1, xb, y2, fill=col, outline=BG_CARD, width=2)
             c.create_text((xa + xb) / 2, (y1 + y2) / 2, text=txt,
-                          font=("Segoe UI", 8, "bold"), fill="white")
+                          font=("Segoe UI", 10, "bold"), fill="white")
             x_cur = xb
 
-        c.create_line(pad_l, 22, x_cur, 22, fill=ACCENT, width=1.5)
-        c.create_line(pad_l, 22, pad_l, 26, fill=ACCENT, width=1.5)
-        c.create_line(x_cur, 22, x_cur, 26, fill=ACCENT, width=1.5)
-        c.create_text((pad_l + x_cur) / 2, 12, text=f"Cabeceras: {cab_total} B",
-                      font=("Segoe UI", 8, "bold"), fill=ACCENT)
+        c.create_line(pad_l, 32, x_cur, 32, fill=ACCENT, width=2)
+        c.create_line(pad_l, 32, pad_l, 38, fill=ACCENT, width=2)
+        c.create_line(x_cur, 32, x_cur, 38, fill=ACCENT, width=2)
+        c.create_text((pad_l + x_cur) / 2, 18, text=f"Cabeceras: {cab_total} B",
+                      font=("Segoe UI", 10, "bold"), fill=ACCENT)
 
-        x_pay_end = max(x_cur + 180, x_de(total))
-        x_pay_end = min(x_pay_end, x_mtu - 30)
-        c.create_rectangle(x_cur, y1, x_pay_end, y2, fill=COLOR_REC, outline=BG_CARD, width=1.5)
+        x_pay_end = max(x_cur + 220, x_de(total))
+        x_pay_end = min(x_pay_end, x_mtu - 36)
+        c.create_rectangle(x_cur, y1, x_pay_end, y2, fill=COLOR_REC, outline=BG_CARD, width=2)
         c.create_text((x_cur + x_pay_end) / 2, (y1 + y2) / 2,
-                      text=f"1024B Audio",
-                      font=("Segoe UI", 8, "bold"), fill="white")
+                      text="1024B Audio",
+                      font=("Segoe UI", 11, "bold"), fill="white")
 
-        c.create_line(x_mtu, 12, x_mtu, 84, fill=COLOR_ALERT, width=2, dash=(4, 3))
-        c.create_text(x_mtu - 4, 10, text="Límite MTU = 1.500 B", anchor="ne",
-                      font=("Segoe UI", 8, "bold"), fill=COLOR_ALERT)
-        c.create_text(x_pay_end, 82, text=f"Total: {total} B (Margen libre: 417 B)", anchor="e",
-                      font=("Segoe UI", 8, "bold"), fill=COLOR_REC)
+        c.create_line(x_mtu, 22, x_mtu, 120, fill=COLOR_ALERT, width=2.5, dash=(5, 3))
+        c.create_text(x_mtu - 6, 14, text="Límite MTU = 1.500 B", anchor="ne",
+                      font=("Segoe UI", 10, "bold"), fill=COLOR_ALERT)
+        c.create_text(x_pay_end, 122, text=f"Total: {total} B (Margen libre: 417 B)", anchor="e",
+                      font=("Segoe UI", 10, "bold"), fill=COLOR_REC)
 
     def _configurar_toolbar(self, canvas, parent):
         # Barra de herramientas oculta para mantener estética limpia y moderna

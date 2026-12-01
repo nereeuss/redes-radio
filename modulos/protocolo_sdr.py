@@ -372,60 +372,99 @@ def cargar_mascara_musical(duracion_s: float, fs: int = FS,
         musica = np.frombuffer(raw, dtype=tipos.get(ancho, np.int16)).astype(np.float32)
         musica /= np.iinfo(tipos.get(ancho, np.int16)).max
     else:
-        # Generar melodía sintética reconocible ("All I Want for Christmas Is You" en Sol Mayor)
-        melodia = [
-            # "I don't want a lot for Christmas"
-            (293.66, 0.20, 196.00),  # D4 + G3
-            (392.00, 0.20, 196.00),  # G4
-            (392.00, 0.20, 196.00),  # G4
-            (440.00, 0.20, 196.00),  # A4
-            (493.88, 0.40, 196.00),  # B4
-            (440.00, 0.20, 196.00),  # A4
-            (392.00, 0.30, 196.00),  # G4
-            (329.63, 0.40, 164.81),  # E4 + E3
-            # "there is just one thing I need"
-            (293.66, 0.20, 130.81),  # D4 + C3
-            (392.00, 0.20, 130.81),  # G4
-            (392.00, 0.20, 130.81),  # G4
-            (440.00, 0.20, 130.81),  # A4
-            (493.88, 0.40, 146.83),  # B4 + D3
-            (440.00, 0.20, 146.83),  # A4
-            (392.00, 0.55, 196.00),  # G4 + G3
-            # "All I want for Christmas is you"
-            (659.25, 0.35, 130.81),  # E5 + C3
-            (587.33, 0.25, 130.81),  # D5
-            (523.25, 0.40, 130.81),  # C5
-            (493.88, 0.25, 146.83),  # B4 + D3
-            (440.00, 0.40, 146.83),  # A4
-            (392.00, 0.45, 196.00),  # G4 + G3
-            (440.00, 0.25, 146.83),  # A4 + D3
-            (392.00, 0.70, 196.00),  # G4 + G3
+        # Generar melodía polifónica reconocible: "All I Want for Christmas Is You" (Sol Mayor)
+        # Frecuencias en Hz
+        N_ = {
+            "G2": 98.00, "B2": 123.47, "C3": 130.81, "D3": 146.83, "E3": 164.81,
+            "G3": 196.00, "A3": 220.00, "B3": 246.94, "C4": 261.63, "D4": 293.66,
+            "E4": 329.63, "F#4": 369.99, "G4": 392.00, "A4": 440.00, "B4": 493.88,
+            "C5": 523.25, "D5": 587.33, "E5": 659.25, "F#5": 739.99, "G5": 783.99,
+            "A5": 880.00, "B5": 987.77,
+        }
+        # Acordes cálidos (bajo + tríada)
+        CH = {
+            "G":  (N_["G2"], N_["G3"], N_["B3"], N_["D4"]),
+            "GB": (N_["B2"], N_["G3"], N_["B3"], N_["D4"]),
+            "C":  (N_["C3"], N_["G3"], N_["C4"], N_["E4"]),
+            "Cm": (N_["C3"], N_["G3"], N_["C4"], 311.13),     # C - G - C - Eb4
+            "Em": (N_["E3"], N_["G3"], N_["B3"], N_["E4"]),
+            "D7": (N_["D3"], N_["A3"], N_["C4"], N_["F#4"]),
+        }
+
+        eventos = [
+            # "I don't want a lot for Christmas..." (sobre G)
+            ("G4", 0.22, "G"), ("B4", 0.22, None), ("D5", 0.22, None), ("F#5", 0.22, None),
+            ("G5", 0.42, "G"), ("F#5", 0.22, None), ("E5", 0.22, None), ("D5", 0.48, None),
+            # "There is just one thing I need..." (sobre G/B -> G)
+            ("A5", 0.22, "GB"), ("G5", 0.22, None), ("G5", 0.22, None), ("F#5", 0.22, None),
+            ("G5", 0.36, "G"), ("F#5", 0.22, None), ("E5", 0.22, None), ("D5", 0.48, None),
+            # "I don't care about the presents..." (sobre C)
+            ("B4", 0.22, "C"), ("D5", 0.22, None), ("G5", 0.22, None), ("A5", 0.22, None),
+            ("B5", 0.40, "C"), ("A5", 0.22, None), ("G5", 0.22, None), ("E5", 0.46, None),
+            # "Underneath the Christmas tree..." (sobre Cm característico)
+            ("B4", 0.22, "Cm"), ("D5", 0.22, None), ("G5", 0.22, None), ("G5", 0.22, None),
+            ("A5", 0.36, "Cm"), ("G5", 0.22, None), ("E5", 0.22, None), ("D5", 0.50, None),
+            # "Make my wish come true..." (sobre C -> D7)
+            ("D5", 0.24, "C"), ("E5", 0.24, None), ("G5", 0.36, None),
+            ("D5", 0.24, "D7"), ("C5", 0.28, None), ("D5", 0.24, None), ("C5", 0.42, None),
+            # "All I want for Christmas is you!" (G -> Em -> C -> D7 -> G)
+            ("B4", 0.26, "G"), ("B4", 0.24, None), ("A4", 0.26, "Em"), ("G4", 0.26, None),
+            ("E4", 0.24, "C"), ("D4", 0.30, None),
+            ("A4", 0.34, "D7"), ("B4", 0.30, None), ("A4", 0.24, None), ("G4", 0.72, "G"),
         ]
 
-        segmentos = []
-        for freq, dur_n, bajo_f in melodia:
-            n_seg = max(1, int(dur_n * fs))
-            seg_t = np.arange(n_seg, dtype=np.float32) / fs
-            # Timbre tipo campanilla/synth navideño (fundamental + armónicos suaves + bajo)
-            tono = (
-                0.55 * np.sin(2 * np.pi * freq * seg_t)
-                + 0.20 * np.sin(2 * np.pi * (2 * freq) * seg_t)
-                + 0.08 * np.sin(2 * np.pi * (3 * freq) * seg_t)
-                + 0.17 * np.sin(2 * np.pi * bajo_f * seg_t)
+        dur_frase = sum(d for _, d, _ in eventos)
+        n_frase = int(round(dur_frase * fs))
+        # Buffer circular de sustain para enlazar colas de campanilla/piano sin cortes
+        n_cola = int(0.45 * fs)
+        buf = np.zeros(n_frase + n_cola, dtype=np.float32)
+
+        def _synth_nota(freq_hz: float, n_len: int, peso: float = 1.0) -> np.ndarray:
+            t_loc = np.arange(n_len, dtype=np.float32) / fs
+            timbre = (
+                0.50 * np.sin(2 * np.pi * freq_hz * t_loc)
+                + 0.25 * np.sin(2 * np.pi * (2.0 * freq_hz) * t_loc)
+                + 0.12 * np.sin(2 * np.pi * (3.0 * freq_hz) * t_loc)
+                + 0.05 * np.sin(2 * np.pi * (4.0 * freq_hz) * t_loc)
             )
-            env = np.exp(-np.linspace(0, 3.2, n_seg)).astype(np.float32)
-            att = min(n_seg, int(0.012 * fs))
+            att = min(n_len, int(0.008 * fs))
+            env = np.exp(-np.linspace(0.0, 4.2, n_len, dtype=np.float32))
             if att > 0:
-                env[:att] *= np.linspace(0, 1, att, dtype=np.float32)
-            segmentos.append((tono * env).astype(np.float32))
+                env[:att] *= np.linspace(0.0, 1.0, att, dtype=np.float32)
+            return (peso * timbre * env).astype(np.float32)
 
-        musica = np.concatenate(segmentos)
+        cursor = 0
+        for nota_k, dur_s, acorde_k in eventos:
+            n_step = max(1, int(round(dur_s * fs)))
+            # Nota melodía con sustain (duración + 220 ms de reverberación natural)
+            n_mel = min(len(buf) - cursor, n_step + int(0.22 * fs))
+            buf[cursor:cursor + n_mel] += _synth_nota(N_[nota_k], n_mel, peso=1.0)
 
-    # Normalizar a amplitud 0.5 (deja margen para sumar la voz)
+            # Acorde polifónico cálido si aplica en este pulso
+            if acorde_k is not None:
+                n_ch = min(len(buf) - cursor, int(0.85 * fs))
+                bajo_f, *triada = CH[acorde_k]
+                t_ch = np.arange(n_ch, dtype=np.float32) / fs
+                att_c = min(n_ch, int(0.015 * fs))
+                env_c = np.exp(-np.linspace(0.0, 3.0, n_ch, dtype=np.float32))
+                if att_c > 0:
+                    env_c[:att_c] *= np.linspace(0.0, 1.0, att_c, dtype=np.float32)
+                onda_ch = 0.24 * np.sin(2 * np.pi * bajo_f * t_ch)
+                for cf in triada:
+                    onda_ch += 0.14 * np.sin(2 * np.pi * cf * t_ch) + 0.04 * np.sin(4 * np.pi * cf * t_ch)
+                buf[cursor:cursor + n_ch] += (onda_ch * env_c).astype(np.float32)
+
+            cursor += n_step
+
+        # Recoger la cola final dentro del loop para transición limpia
+        musica = buf[:n_frase].copy()
+        musica[:n_cola] += buf[n_frase:n_frase + n_cola]
+
+    # Normalizar a amplitud 0.90 (0.5*voz + 0.5*0.90 <= 0.95 sin saturar)
     musica -= np.mean(musica)
     pico = np.max(np.abs(musica))
     if pico > 0:
-        musica = musica / pico * 0.5
+        musica = musica / pico * 0.90
 
     # Si la máscara es más corta que la duración pedida, hacer loop
     n_necesario = int(duracion_s * fs)
