@@ -1268,80 +1268,71 @@ class SDRModernApp(tk.Tk):
         self.reproducir_audio(self.fm_rec_ruido)
 
     # ────────────────────────────────────────────────────────────
+    # ────────────────────────────────────────────────────────────
     # PESTAÑA 5: ESTEGANOGRAFÍA MUSICAL Y AUDITORÍA ESPÍA (FASE 4)
     # ────────────────────────────────────────────────────────────
     def _crear_tab_red(self):
         paned = tk.PanedWindow(self.tab_red, orient=tk.HORIZONTAL, bg=BG_DARK, bd=0, sashwidth=4)
-        paned.pack(fill=tk.BOTH, expand=True, pady=4)
+        paned.pack(fill=tk.BOTH, expand=True, pady=5)
 
-        izq = self._crear_panel_izq_scroll(paned, width=445, pad=(10, 4))
+        izq = self._crear_panel_izq_scroll(paned, width=445, pad=(14, 8))
 
         tk.Label(
-            izq, text="Fase 4: Esteganografía Musical (Emisor vs Espía)",
-            font=("Segoe UI", 10, "bold"), fg=TEXT_WHITE, bg=BG_DARK
-        ).pack(anchor="w", pady=(0, 2))
+            izq, text="Esteganografía Musical (Emisor vs Espía)",
+            font=("Segoe UI", 12, "bold"), fg=TEXT_WHITE, bg=BG_DARK
+        ).pack(anchor="w", pady=(0, 8))
 
-        # Cuadro resumen de las dos ecuaciones exactas de esteganografía
-        box_eq = tk.Frame(izq, bg="#EEF2FF", highlightbackground="#C7D2FE", highlightthickness=1, padx=8, pady=4)
-        box_eq.pack(fill=tk.X, pady=(0, 3))
-        tk.Label(
-            box_eq, text="EMISOR:    y[n] = 0,5 · FM[n] + 0,5 · Música[Seq]",
-            font=("Consolas", 8, "bold"), fg="#4F46E5", bg="#EEF2FF"
-        ).pack(anchor="w")
-        tk.Label(
-            box_eq, text="RECEPTOR:  FM[n] = 2 · y[n] − Música[Seq]   (sin clave ➔ Espía oye música)",
-            font=("Consolas", 8), fg="#059669", bg="#EEF2FF"
-        ).pack(anchor="w")
-
-        # Paso 1: Señal FM portadora
-        c1 = self._crear_tarjeta(izq, " Paso 1 · Señal FM portadora (8 kHz) ", acento=COLOR_VOZ,
-                                 pady=2, title_size=8, inner_pad=(10, 5), hdr_pady=3)
+        # Paso 1: Ingredientes separados (FM 8 kHz + Música 0-4 kHz)
+        c1 = self._crear_tarjeta(izq, " Paso 1 · Ingredientes (FM + Música) ", acento=COLOR_VOZ,
+                                 pady=6, title_size=9, inner_pad=(14, 9), hdr_pady=5)
         tk.Label(
             c1,
-            text="Voz modulada en FM a 8 kHz (sin máscara, un espía la demodula).",
-            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=405, justify="left"
-        ).pack(anchor="w", pady=(0, 4))
-        ttk.Button(c1, text="1. ▶ Ver y escuchar FM original", style="Blue.TButton",
-                   command=self._estego_ver_fm).pack(fill=tk.X)
+            text="Bandas separadas: voz FM a 8 kHz y villancico en 0–4 kHz.",
+            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=395, justify="left"
+        ).pack(anchor="w", pady=(0, 7))
+        f_ing = tk.Frame(c1, bg=BG_CARD)
+        f_ing.pack(fill=tk.X)
+        ttk.Button(f_ing, text="▶ 1a. FM (8 kHz)", style="Blue.TButton",
+                   command=self._estego_ver_fm).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        ttk.Button(f_ing, text="▶ 1b. Música clave", style="Purple.TButton",
+                   command=self._estego_ver_mascara).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        # Paso 2: Máscara musical clave
-        c2 = self._crear_tarjeta(izq, " Paso 2 · Máscara musical clave (0–4 kHz) ", acento="#7C3AED",
-                                 pady=2, title_size=8, inner_pad=(10, 5), hdr_pady=3)
+        # Paso 2: Operación SUMA y Espía
+        c2 = self._crear_tarjeta(izq, " Paso 2 · Operación SUMA (+) y Espía ", acento=COLOR_ALERT,
+                                 pady=6, title_size=9, inner_pad=(14, 9), hdr_pady=5)
         tk.Label(
             c2,
-            text="Estribillo 'All I Want for Christmas Is You' indexado por Seq.",
-            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=405, justify="left"
-        ).pack(anchor="w", pady=(0, 4))
-        ttk.Button(c2, text="2. ▶ Ver y escuchar Música clave", style="Purple.TButton",
-                   command=self._estego_ver_mascara).pack(fill=tk.X)
-
-        # Paso 3: Suma en Emisor + Auditoría Espía
-        c3 = self._crear_tarjeta(izq, " Paso 3 · Operación SUMA (+): Tráfico y Espía ", acento=COLOR_ALERT,
-                                 pady=2, title_size=8, inner_pad=(10, 5), hdr_pady=3)
-        tk.Label(
-            c3,
-            text="Mezcla y[n] = 0,5·FM + 0,5·Música (< 4,5 kHz solo suena música).",
-            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=405, justify="left"
-        ).pack(anchor="w", pady=(0, 4))
-        ttk.Button(c3, text="3. ▶ Ver SUMA y escuchar Espía", style="Pink.TButton",
+            text="Emisor: y = 0,5·FM + 0,5·Música[Seq] (Espía solo oye música).",
+            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=395, justify="left"
+        ).pack(anchor="w", pady=(0, 7))
+        ttk.Button(c2, text="▶ 2. Ver SUMA y escuchar Espía", style="Pink.TButton",
                    command=self._estego_ver_suma).pack(fill=tk.X)
 
-        # Paso 4: Resta en Receptor Legítimo
-        c4 = self._crear_tarjeta(izq, " Paso 4 · Operación RESTA (−): Receptor legítimo ", acento=COLOR_REC,
-                                 pady=2, title_size=8, inner_pad=(10, 5), hdr_pady=3)
+        # Paso 3: Operación RESTA y Voz recuperada
+        c3 = self._crear_tarjeta(izq, " Paso 3 · Operación RESTA (−) y Voz ", acento=COLOR_REC,
+                                 pady=6, title_size=9, inner_pad=(14, 9), hdr_pady=5)
         tk.Label(
-            c4,
-            text="Despeja FM[n] = 2·y[n] − Música[Seq] y demodula la voz limpia.",
-            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=405, justify="left"
-        ).pack(anchor="w", pady=(0, 4))
-        ttk.Button(c4, text="4. ▶ Ver RESTA y escuchar Voz recuperada", style="Green.TButton",
+            c3,
+            text="Receptor: FM = 2·y − Música[Seq] → voz original intacta.",
+            font=("Segoe UI", 9), fg=TEXT_SEC, bg=BG_CARD, wraplength=395, justify="left"
+        ).pack(anchor="w", pady=(0, 7))
+        ttk.Button(c3, text="▶ 3. Ver RESTA y escuchar Voz recuperada", style="Green.TButton",
                    command=self._estego_ver_resta).pack(fill=tk.X)
 
-        # Panel Derecho: Gráficas comparativas de suma/resta
-        der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=8)
+        # Píldora limpia de estado en 1 línea
+        pill_estego = tk.Frame(izq, bg=BG_INNER, padx=10, pady=6)
+        pill_estego.pack(fill=tk.X, pady=(8, 0))
+        self.lbl_badge_estego = tk.Label(
+            pill_estego, text="Paso 2 · Señal camuflada en red (Espía oye música)",
+            font=("Segoe UI", 9, "bold"), fg=COLOR_ALERT, bg=BG_INNER
+        )
+        self.lbl_badge_estego.pack(anchor="w")
+
+        # Panel Derecho: 2 gráficas amplias (Tiempo arriba + FFT abajo)
+        der = tk.Frame(paned, bg=BG_DARK, padx=12, pady=10)
         paned.add(der, minsize=500)
 
-        self.fig_red = Figure(figsize=(6.5, 4.4), dpi=105, facecolor=BG_CARD)
+        self.fig_red = Figure(figsize=(7.0, 4.8), dpi=105, facecolor=BG_CARD)
         self.canvas_red = FigureCanvasTkAgg(self.fig_red, master=der)
         self.canvas_red.get_tk_widget().configure(highlightthickness=0, bd=0)
         self.canvas_red.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -1379,15 +1370,37 @@ class SDRModernApp(tk.Tk):
         self.estego_fm_rec = np.concatenate(rec_frags)[:n_total].astype(np.float32)
         self.estego_voz_rec = demodular_fm(self.estego_fm_rec)
 
-    def _get_estego_slice(self, n_ms: float = 25.0):
-        """Ventana temporal fija de 25 ms sobre zona activa de voz para alinear las gráficas."""
+    def _get_estego_slice(self, n_ms: float = 5.0):
+        """Ventana temporal centrada en la zona de máxima voz activa."""
         i0, i1 = self._get_f5_voiced_slice()
         n_w = min(len(self.voz), max(1, int(round(n_ms / 1000.0 * FS))))
         mid = (i0 + i1) // 2
         s0 = max(0, min(mid - n_w // 2, len(self.voz) - n_w))
         return s0, s0 + n_w
 
-    def _estego_graficar_2p(self, sig, titulo, color, nota_espectro):
+    @staticmethod
+    def _estego_fft_db(sig):
+        n_pts = len(sig)
+        mags = 20 * np.log10(np.abs(np.fft.rfft(sig)) / max(1, n_pts) + 1e-12)
+        freqs = np.fft.rfftfreq(n_pts, 1.0 / FS) / 1000.0
+        return freqs, mags
+
+    def _estego_dibujar_bandas_fft(self, ax, top_db: float, bot_db: float):
+        ax.axvspan(0.0, 4.5, color="#EDE9FE", alpha=0.55, zorder=0)
+        ax.axvspan(5.0, 12.2, color="#E0E7FF", alpha=0.45, zorder=0)
+        ax.axvline(4.5, color="#7C3AED", linestyle="--", lw=0.95, alpha=0.8)
+        ax.axvline(8.0, color=COLOR_VOZ, linestyle=":", lw=1.05, alpha=0.85)
+        y_lbl = top_db - 0.04 * (top_db - bot_db)
+        ax.text(2.25, y_lbl, "Banda Espía\n(Música 0–4,5 kHz)",
+                color="#6D28D9", fontsize=7.5, fontweight="bold", ha="center", va="top")
+        ax.text(8.3, y_lbl, "Banda oculta\n(Voz FM ~8 kHz)",
+                color=COLOR_VOZ, fontsize=7.5, fontweight="bold", ha="center", va="top")
+        ax.set_xlim(0.0, 16.0)
+        ax.set_ylim(bot_db, top_db)
+
+    def _estego_ver_fm(self):
+        if self.estego_fm is None:
+            self._preparar_estego()
         self.fig_red.clf()
         ax1 = self.fig_red.add_subplot(2, 1, 1)
         ax2 = self.fig_red.add_subplot(2, 1, 2)
@@ -1396,86 +1409,115 @@ class SDRModernApp(tk.Tk):
             ax.tick_params(colors=TEXT_MUTED, labelsize=8)
             for spine in ax.spines.values():
                 spine.set_color("#E2E8F0")
+            ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        s0, s1 = self._get_estego_slice(25.0)
+        s0, s1 = self._get_estego_slice(5.0)
         t_ms = np.arange(s0, s1) / FS * 1000.0
-        ax1.plot(t_ms, sig[s0:s1], color=color, lw=1.15)
-        ax1.set_title(f"{titulo} — Ventana activa de 25 ms", fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
+        ax1.plot(t_ms, self.estego_fm[s0:s1], color=COLOR_VOZ, lw=1.3, label="Portadora FM (8 kHz)")
+        ax1.set_title("Paso 1a · Portadora FM original (zoom 5 ms)", fontsize=9.5, fontweight="bold", color=TEXT_WHITE, loc="left")
         ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
-        ax1.set_ylabel("Amplitud [-1, 1]", color=TEXT_MUTED, fontsize=8)
+        ax1.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylim(-1.15, 1.15)
-        ax1.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
+        ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
 
-        n_pts = len(sig)
-        mags = 20 * np.log10(np.abs(np.fft.rfft(sig)) / max(1, n_pts) + 1e-12)
-        freqs = np.fft.rfftfreq(n_pts, 1.0 / FS) / 1000.0
-        ax2.plot(freqs, mags, color=color, lw=0.9, label=nota_espectro)
-        ax2.axvline(4.5, color="#7C3AED", linestyle="--", lw=1.0, alpha=0.8, label="Corte oído/espía (4,5 kHz)")
-        ax2.axvline(8.0, color=COLOR_VOZ, linestyle=":", lw=1.1, alpha=0.85, label="Portadora FM (8 kHz)")
-        ax2.set_title("Espectro de Frecuencias (FFT 0–20 kHz)", fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
+        freqs, mags = self._estego_fft_db(self.estego_fm)
+        m16 = freqs <= 16.0
+        y_max = float(np.max(mags[m16]))
+        top_db = max(y_max + 22.0, -5.0)
+        bot_db = max(y_max - 85.0, -115.0)
+        ax2.plot(freqs[m16], mags[m16], color=COLOR_VOZ, lw=1.0, label="FM en banda alta")
+        self._estego_dibujar_bandas_fft(ax2, top_db, bot_db)
+        ax2.set_title("Espectro FFT (0–16 kHz): Toda la energía viaja centrada en 8 kHz",
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
         ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         ax2.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
-        ax2.set_xlim(0, 20.0)
-        ax2.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
+        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
 
-        self.fig_red.tight_layout(pad=1.1, h_pad=1.4)
+        self.lbl_badge_estego.config(text="Paso 1a · Portadora FM sin camuflar (8 kHz)", fg=COLOR_VOZ)
+        self.fig_red.tight_layout(pad=1.4, h_pad=2.0)
         self.canvas_red.draw()
-
-    def _estego_ver_fm(self):
-        if self.estego_fm is None:
-            self._preparar_estego()
-        self._estego_graficar_2p(
-            self.estego_fm,
-            "Paso 1 · Señal FM Original (Voz modulada a 8 kHz)",
-            COLOR_VOZ,
-            "Energía FM alrededor de 8 kHz"
-        )
         self.reproducir_audio(self.estego_fm)
 
     def _estego_ver_mascara(self):
         if self.estego_mus is None:
             self._preparar_estego()
-        self._estego_graficar_2p(
-            self.estego_mus,
-            "Paso 2 · Máscara Musical Clave ('All I Want for Christmas')",
-            "#7C3AED",
-            "Armónicos musicales en 0–4 kHz"
-        )
+        self.fig_red.clf()
+        ax1 = self.fig_red.add_subplot(2, 1, 1)
+        ax2 = self.fig_red.add_subplot(2, 1, 2)
+        for ax in (ax1, ax2):
+            self._estilizar_eje(ax)
+            ax.tick_params(colors=TEXT_MUTED, labelsize=8)
+            for spine in ax.spines.values():
+                spine.set_color("#E2E8F0")
+            ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
+
+        s0, s1 = self._get_estego_slice(20.0)
+        t_ms = np.arange(s0, s1) / FS * 1000.0
+        ax1.plot(t_ms, self.estego_mus[s0:s1], color="#7C3AED", lw=1.3, label="Villancico clave")
+        ax1.set_title("Paso 1b · Máscara musical clave (ventana 20 ms)", fontsize=9.5, fontweight="bold", color=TEXT_WHITE, loc="left")
+        ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
+        ax1.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
+        ax1.set_ylim(-1.15, 1.15)
+        ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+
+        freqs, mags = self._estego_fft_db(self.estego_mus)
+        m16 = freqs <= 16.0
+        y_max = float(np.max(mags[m16]))
+        top_db = max(y_max + 22.0, -5.0)
+        bot_db = max(y_max - 85.0, -115.0)
+        ax2.plot(freqs[m16], mags[m16], color="#7C3AED", lw=1.0, label="Música clave (0–4 kHz)")
+        self._estego_dibujar_bandas_fft(ax2, top_db, bot_db)
+        ax2.set_title("Espectro FFT (0–16 kHz): Armónicos navideños confinados por debajo de 4 kHz",
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
+        ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
+        ax2.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
+        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+
+        self.lbl_badge_estego.config(text="Paso 1b · Máscara musical clave (0–4 kHz)", fg="#7C3AED")
+        self.fig_red.tight_layout(pad=1.4, h_pad=2.0)
+        self.canvas_red.draw()
         self.reproducir_audio(self.estego_mus)
 
     def _estego_graficar_suma(self):
         if self.estego_suma is None:
             self._preparar_estego()
         self.fig_red.clf()
-        ax1 = self.fig_red.add_subplot(3, 1, 1)
-        ax2 = self.fig_red.add_subplot(3, 1, 2, sharex=ax1)
-        ax3 = self.fig_red.add_subplot(3, 1, 3, sharex=ax1)
-
-        s0, s1 = self._get_estego_slice(25.0)
-        t_ms = np.arange(s0, s1) / FS * 1000.0
-
-        paneles = [
-            (ax1, 0.5 * self.estego_fm[s0:s1], COLOR_VOZ, (-0.65, 0.65),
-             "1) Portadora FM escalada:  0,5 · FM[n]   (voz camuflada en 8 kHz)"),
-            (ax2, 0.5 * self.estego_mus[s0:s1], "#7C3AED", (-0.65, 0.65),
-             "2) + Máscara clave:  0,5 · Música[Seq]   (villancico audible en 0–4 kHz)"),
-            (ax3, self.estego_suma[s0:s1], COLOR_ALERT, (-1.15, 1.15),
-             "3) = Señal SUMA enviada por UDP:  y[n] = 0,5·FM + 0,5·Música   (Espía oye música)"),
-        ]
-        for idx, (ax, ys, col, ylims, titulo) in enumerate(paneles):
+        ax1 = self.fig_red.add_subplot(2, 1, 1)
+        ax2 = self.fig_red.add_subplot(2, 1, 2)
+        for ax in (ax1, ax2):
             self._estilizar_eje(ax)
-            ax.tick_params(colors=TEXT_MUTED, labelsize=8, labelbottom=(idx == 2))
+            ax.tick_params(colors=TEXT_MUTED, labelsize=8)
             for spine in ax.spines.values():
                 spine.set_color("#E2E8F0")
-            ax.plot(t_ms, ys, color=col, lw=1.05)
-            ax.set_title(titulo, fontsize=8.5, fontweight="bold", color=TEXT_WHITE, loc="left")
-            ax.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
-            ax.set_ylim(*ylims)
             ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        ax3.set_xlabel("Tiempo (ms) — Misma ventana de 25 ms alineada muestra a muestra", color=TEXT_MUTED, fontsize=8)
-        self.fig_red.tight_layout(pad=1.0, h_pad=0.8)
+        s0, s1 = self._get_estego_slice(5.0)
+        t_ms = np.arange(s0, s1) / FS * 1000.0
+        ax1.plot(t_ms, self.estego_suma[s0:s1], color=COLOR_ALERT, lw=1.15, label="y[n] = 0,5·FM + 0,5·Música")
+        ax1.plot(t_ms, 0.5 * self.estego_mus[s0:s1], color="#7C3AED", lw=2.0, linestyle="--", label="0,5 · Música (onda guía)")
+        ax1.set_title("Paso 2 · Operación SUMA (+) en zoom de 5 ms: FM zigzaguea montada sobre la música",
+                      fontsize=9.5, fontweight="bold", color=TEXT_WHITE, loc="left")
+        ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
+        ax1.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
+        ax1.set_ylim(-1.15, 1.15)
+        ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+
+        freqs, mags = self._estego_fft_db(self.estego_suma)
+        m16 = freqs <= 16.0
+        y_max = float(np.max(mags[m16]))
+        top_db = max(y_max + 22.0, -5.0)
+        bot_db = max(y_max - 85.0, -115.0)
+        ax2.plot(freqs[m16], mags[m16], color=COLOR_ALERT, lw=1.0, label="Mezcla y[n] en red")
+        self._estego_dibujar_bandas_fft(ax2, top_db, bot_db)
+        ax2.set_title("Espectro FFT (0–16 kHz): Conviven música audible (Espía) y voz FM oculta",
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
+        ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
+        ax2.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
+        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+
+        if hasattr(self, "lbl_badge_estego"):
+            self.lbl_badge_estego.config(text="Paso 2 · Operación SUMA (+): Señal camuflada (Espía oye música)", fg=COLOR_ALERT)
+        self.fig_red.tight_layout(pad=1.4, h_pad=2.0)
         self.canvas_red.draw()
 
     def _estego_ver_suma(self):
@@ -1486,41 +1528,46 @@ class SDRModernApp(tk.Tk):
         if self.estego_fm_rec is None:
             self._preparar_estego()
         self.fig_red.clf()
-        ax1 = self.fig_red.add_subplot(3, 1, 1)
-        ax2 = self.fig_red.add_subplot(3, 1, 2, sharex=ax1)
-        ax3 = self.fig_red.add_subplot(3, 1, 3, sharex=ax1)
-
-        s0, s1 = self._get_estego_slice(25.0)
-        t_ms = np.arange(s0, s1) / FS * 1000.0
-        err_max = float(np.max(np.abs(self.estego_fm - self.estego_fm_rec)))
-
-        for idx, ax in enumerate((ax1, ax2, ax3)):
+        ax1 = self.fig_red.add_subplot(2, 1, 1)
+        ax2 = self.fig_red.add_subplot(2, 1, 2)
+        for ax in (ax1, ax2):
             self._estilizar_eje(ax)
-            ax.tick_params(colors=TEXT_MUTED, labelsize=8, labelbottom=(idx == 2))
+            ax.tick_params(colors=TEXT_MUTED, labelsize=8)
             for spine in ax.spines.values():
                 spine.set_color("#E2E8F0")
             ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-            ax.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
 
-        ax1.plot(t_ms, 2.0 * self.estego_suma[s0:s1], color=COLOR_ALERT, lw=1.0)
-        ax1.set_title("1) Señal recibida × 2:  2 · y[n] = FM[n] + Música[Seq]",
-                      fontsize=8.5, fontweight="bold", color=TEXT_WHITE, loc="left")
-        ax1.set_ylim(-2.1, 2.1)
+        s0, s1 = self._get_estego_slice(30.0)
+        t_ms = np.arange(s0, s1) / FS * 1000.0
+        err_max = float(np.max(np.abs(self.estego_fm - self.estego_fm_rec)))
 
-        ax2.plot(t_ms, -self.estego_mus[s0:s1], color="#7C3AED", lw=1.1)
-        ax2.set_title("2) − Máscara sincronizada por Seq:  − Música[Seq]",
-                      fontsize=8.5, fontweight="bold", color=TEXT_WHITE, loc="left")
-        ax2.set_ylim(-1.15, 1.15)
+        ax1.plot(t_ms, self.voz[s0:s1], color=COLOR_VOZ, alpha=0.45, lw=2.0, label="Voz original")
+        ax1.plot(t_ms, self.estego_voz_rec[s0:s1], color=COLOR_REC, lw=1.15, label="Voz recuperada tras restar música")
+        ax1.set_title("Paso 3 · Operación RESTA (−) en tiempo (30 ms): Voz original vs recuperada",
+                      fontsize=9.5, fontweight="bold", color=COLOR_REC, loc="left")
+        ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
+        ax1.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
+        ax1.set_ylim(-1.15, 1.15)
+        ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
 
-        ax3.plot(t_ms, self.estego_fm[s0:s1], color=COLOR_VOZ, lw=1.6, alpha=0.45, linestyle="--", label="FM original")
-        ax3.plot(t_ms, self.estego_fm_rec[s0:s1], color=COLOR_REC, lw=1.0, label=f"FM recuperada (error max={err_max:.1e})")
-        ax3.set_title("3) = FM original despejada (RESTA):  FM[n]  →  Demodulación a voz limpia",
-                      fontsize=8.5, fontweight="bold", color=COLOR_REC, loc="left")
-        ax3.set_ylim(-1.15, 1.15)
-        ax3.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
-        ax3.set_xlabel("Tiempo (ms) — Misma ventana de 25 ms alineada muestra a muestra", color=TEXT_MUTED, fontsize=8)
+        freqs_s, mags_s = self._estego_fft_db(self.estego_suma)
+        freqs_r, mags_r = self._estego_fft_db(self.estego_fm_rec)
+        m16 = freqs_r <= 16.0
+        y_max = float(max(np.max(mags_s[m16]), np.max(mags_r[m16])))
+        top_db = max(y_max + 22.0, -5.0)
+        bot_db = max(y_max - 85.0, -115.0)
 
-        self.fig_red.tight_layout(pad=1.0, h_pad=0.8)
+        ax2.plot(freqs_s[m16], mags_s[m16], color=COLOR_ALERT, alpha=0.32, lw=0.85, label="Antes (y[n] con música)")
+        ax2.plot(freqs_r[m16], mags_r[m16], color=COLOR_REC, lw=1.1, label=f"Tras restar (error FM = {err_max:.1e})")
+        self._estego_dibujar_bandas_fft(ax2, top_db, bot_db)
+        ax2.set_title("Espectro FFT (0–16 kHz): Al restar Música[Seq] desaparecen los picos de 0–4,5 kHz",
+                      fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
+        ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
+        ax2.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
+        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+
+        self.lbl_badge_estego.config(text=f"Paso 3 · Operación RESTA (−): Voz limpia recuperada (error FM {err_max:.1e})", fg=COLOR_REC)
+        self.fig_red.tight_layout(pad=1.4, h_pad=2.0)
         self.canvas_red.draw()
         self.reproducir_audio(self.estego_voz_rec)
 
