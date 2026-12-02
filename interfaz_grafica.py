@@ -253,19 +253,12 @@ class SDRModernApp(tk.Tk):
         ruta_mascara = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mascara_musical.wav")
         self.mascara = cargar_mascara_musical(duracion_s=dur_s + 2.0, fs=FS, ruta_wav=ruta_mascara)
 
-        # Variables de estado para transmisión UDP (Fase 4)
-        self.f4_modo_red = tk.StringVar(value="LOCAL")
-        self.f4_ip_dest = tk.StringVar(value="192.168.1.")
-        self.f4_puerto = tk.IntVar(value=5005)
-        self.transmision_en_curso = False
-        self.detener_transmision_flag = False
-        self.audio_recibido_red = None
-        self.audio_enmascarado_red = None
-        self.metricas_red_ultimo = None
-
-        self.hist_seqs = []
-        self.hist_latencia = []
-        self.hist_jitter = []
+        # Señales precalculadas para Pestaña 5 (Esteganografía y Espía)
+        self.estego_fm = None
+        self.estego_mus = None
+        self.estego_suma = None
+        self.estego_fm_rec = None
+        self.estego_voz_rec = None
 
         # Variables de estado para Fase 5 (Integración AM/FM sobre UDP)
         self.ip_local = obtener_ip_local()
@@ -306,19 +299,7 @@ class SDRModernApp(tk.Tk):
         while not self.cola_eventos.empty():
             try:
                 evento, datos = self.cola_eventos.get_nowait()
-                if evento == "PAQUETE":
-                    self._notificar_paquete_live(*datos)
-                elif evento == "FIN":
-                    self._finalizar_transmision_live(*datos)
-                elif evento == "CANCEL":
-                    self._cancelar_transmision_live()
-                elif evento == "F4_LOG":
-                    self._log_f4(*datos)
-                elif evento == "F4_TX_FIN":
-                    self._finalizar_f4_tx(*datos)
-                elif evento == "F4_ERROR":
-                    self._error_f4(*datos)
-                elif evento == "F5_PAQUETE":
+                if evento == "F5_PAQUETE":
                     self._notificar_f5_paquete(*datos)
                 elif evento == "F5_LOG":
                     self._log_f5(*datos)
@@ -494,8 +475,8 @@ class SDRModernApp(tk.Tk):
 
     def _construir_ui(self):
         # Variables del Launcher inicial
-        self.launcher_puerto = tk.IntVar(value=5005)
-        self.launcher_tab_rx = tk.StringVar(value="TAB4")
+        self.launcher_puerto = tk.IntVar(value=5018)
+        self.launcher_tab_rx = tk.StringVar(value="TAB5")
 
         # Dos contenedores principales: Launcher, Laboratorio (Emisor/Local) y Receptor dedicado
         self.frame_launcher = tk.Frame(self, bg=BG_DARK)
@@ -1063,7 +1044,7 @@ class SDRModernApp(tk.Tk):
         self.notebook.add(self.tab_fm, text="  2. Modulación FM  ")
         self.notebook.add(self.tab_ruido, text="  3. AM vs FM (Ruido)  ")
         self.notebook.add(self.tab_proto, text="  4. Protocolo y Capas  ")
-        self.notebook.add(self.tab_red, text="  5. Red UDP & Espía  ")
+        self.notebook.add(self.tab_red, text="  5. Esteganografía y Espía  ")
         self.notebook.add(self.tab_fase5, text="  6. Radio AM/FM en Red  ")
 
         self._crear_tab_am()
@@ -1287,617 +1268,261 @@ class SDRModernApp(tk.Tk):
         self.reproducir_audio(self.fm_rec_ruido)
 
     # ────────────────────────────────────────────────────────────
-    # PESTAÑA 4: TRANSMISIÓN EN VIVO UDP (FASE 3)
+    # PESTAÑA 5: ESTEGANOGRAFÍA MUSICAL Y AUDITORÍA ESPÍA (FASE 4)
     # ────────────────────────────────────────────────────────────
     def _crear_tab_red(self):
         paned = tk.PanedWindow(self.tab_red, orient=tk.HORIZONTAL, bg=BG_DARK, bd=0, sashwidth=4)
         paned.pack(fill=tk.BOTH, expand=True, pady=4)
 
-        izq = self._crear_panel_izq_scroll(paned, width=455)
+        izq = self._crear_panel_izq_scroll(paned, width=445, pad=(10, 4))
 
-        tk.Label(izq, text="Fase 4: Transporte UDP y Esteganografía", font=("Segoe UI", 11, "bold"),
-                 fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w", pady=(0, 4))
+        tk.Label(
+            izq, text="Fase 4: Esteganografía Musical (Emisor vs Espía)",
+            font=("Segoe UI", 10, "bold"), fg=TEXT_WHITE, bg=BG_DARK
+        ).pack(anchor="w", pady=(0, 2))
 
-        # Tarjeta 0: Conexión de Red (Local vs PC a PC)
-        card_red = self._crear_tarjeta(izq, " Paso 1 · Conexión de red ", acento="#4F46E5",
-                                       pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=5)
+        # Cuadro resumen de las dos ecuaciones exactas de esteganografía
+        box_eq = tk.Frame(izq, bg="#EEF2FF", highlightbackground="#C7D2FE", highlightthickness=1, padx=8, pady=4)
+        box_eq.pack(fill=tk.X, pady=(0, 3))
+        tk.Label(
+            box_eq, text="EMISOR:    y[n] = 0,5 · FM[n] + 0,5 · Música[Seq]",
+            font=("Consolas", 8, "bold"), fg="#4F46E5", bg="#EEF2FF"
+        ).pack(anchor="w")
+        tk.Label(
+            box_eq, text="RECEPTOR:  FM[n] = 2 · y[n] − Música[Seq]   (sin clave ➔ Espía oye música)",
+            font=("Consolas", 8), fg="#059669", bg="#EEF2FF"
+        ).pack(anchor="w")
 
-        f_roles = tk.Frame(card_red, bg=BG_CARD)
-        f_roles.pack(fill=tk.X, pady=(0, 4))
+        # Paso 1: Señal FM portadora
+        c1 = self._crear_tarjeta(izq, " Paso 1 · Señal FM portadora (8 kHz) ", acento=COLOR_VOZ,
+                                 pady=2, title_size=8, inner_pad=(10, 5), hdr_pady=3)
+        tk.Label(
+            c1,
+            text="Voz modulada en FM a 8 kHz (sin máscara, un espía la demodula).",
+            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=405, justify="left"
+        ).pack(anchor="w", pady=(0, 4))
+        ttk.Button(c1, text="1. ▶ Ver y escuchar FM original", style="Blue.TButton",
+                   command=self._estego_ver_fm).pack(fill=tk.X)
 
-        for txt, val, col in [
-            ("Local (1 PC)", "LOCAL", TEXT_WHITE),
-            ("Emisor", "EMISOR", "#475569"),
-            ("Receptor", "RECEPTOR", COLOR_REC),
-        ]:
-            tk.Radiobutton(
-                f_roles, text=txt, variable=self.f4_modo_red, value=val,
-                command=self._on_f4_red_change, font=("Segoe UI", 8, "bold"),
-                fg=col, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE
-            ).pack(side=tk.LEFT, padx=(0, 6))
+        # Paso 2: Máscara musical clave
+        c2 = self._crear_tarjeta(izq, " Paso 2 · Máscara musical clave (0–4 kHz) ", acento="#7C3AED",
+                                 pady=2, title_size=8, inner_pad=(10, 5), hdr_pady=3)
+        tk.Label(
+            c2,
+            text="Estribillo 'All I Want for Christmas Is You' indexado por Seq.",
+            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=405, justify="left"
+        ).pack(anchor="w", pady=(0, 4))
+        ttk.Button(c2, text="2. ▶ Ver y escuchar Música clave", style="Purple.TButton",
+                   command=self._estego_ver_mascara).pack(fill=tk.X)
 
-        self.f4_net_info = tk.Frame(card_red, bg=BG_DARK, padx=8, pady=5)
-        self.f4_net_info.pack(fill=tk.X, pady=(4, 0))
+        # Paso 3: Suma en Emisor + Auditoría Espía
+        c3 = self._crear_tarjeta(izq, " Paso 3 · Operación SUMA (+): Tráfico y Espía ", acento=COLOR_ALERT,
+                                 pady=2, title_size=8, inner_pad=(10, 5), hdr_pady=3)
+        tk.Label(
+            c3,
+            text="Mezcla y[n] = 0,5·FM + 0,5·Música (< 4,5 kHz solo suena música).",
+            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=405, justify="left"
+        ).pack(anchor="w", pady=(0, 4))
+        ttk.Button(c3, text="3. ▶ Ver SUMA y escuchar Espía", style="Pink.TButton",
+                   command=self._estego_ver_suma).pack(fill=tk.X)
 
-        # Tarjeta 1: Controles de Emisión
-        card_ctrl = self._crear_tarjeta(izq, " Paso 2 · Control de emisión ", acento=COLOR_VOZ,
-                                        pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=5)
+        # Paso 4: Resta en Receptor Legítimo
+        c4 = self._crear_tarjeta(izq, " Paso 4 · Operación RESTA (−): Receptor legítimo ", acento=COLOR_REC,
+                                 pady=2, title_size=8, inner_pad=(10, 5), hdr_pady=3)
+        tk.Label(
+            c4,
+            text="Despeja FM[n] = 2·y[n] − Música[Seq] y demodula la voz limpia.",
+            font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD, wraplength=405, justify="left"
+        ).pack(anchor="w", pady=(0, 4))
+        ttk.Button(c4, text="4. ▶ Ver RESTA y escuchar Voz recuperada", style="Green.TButton",
+                   command=self._estego_ver_resta).pack(fill=tk.X)
 
-        f_cfg = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_cfg.pack(fill=tk.X, pady=(0, 3))
-
-        self.var_mascara = tk.BooleanVar(value=True)
-        chk_mask = tk.Checkbutton(f_cfg, text="Cifrado musical (esteganografía)",
-                                  variable=self.var_mascara, command=self._on_f4_mask_change,
-                                  font=("Segoe UI", 8, "bold"),
-                                  fg="#4F46E5", bg=BG_CARD, selectcolor=BG_CARD,
-                                  activebackground=BG_CARD, activeforeground="#4F46E5")
-        chk_mask.pack(side=tk.LEFT)
-
-        self.var_modo_rt = tk.BooleanVar(value=True)
-        chk_rt = tk.Checkbutton(f_cfg, text="Tiempo real",
-                                variable=self.var_modo_rt, font=("Segoe UI", 8),
-                                fg=TEXT_WHITE, bg=BG_CARD, selectcolor=BG_CARD,
-                                activebackground=BG_CARD, activeforeground=TEXT_WHITE)
-        chk_rt.pack(side=tk.RIGHT)
-
-        self.lbl_estado_mask = tk.Label(
-            card_ctrl, text="● Tráfico camuflado (Máscara musical ON)",
-            font=("Segoe UI", 8, "bold"), fg=ACCENT, bg=BG_CARD
-        )
-        self.lbl_estado_mask.pack(anchor="w", pady=(0, 5))
-
-        f_btns = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_btns.pack(fill=tk.X, pady=(2, 0))
-
-        self.btn_iniciar_tx = ttk.Button(f_btns, text="▶ Iniciar transmisión", style="Purple.TButton",
-                                         command=self._iniciar_transmision_live)
-        self.btn_iniciar_tx.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-
-        self.btn_detener_tx = ttk.Button(f_btns, text="■ Detener", style="Stop.TButton",
-                                         command=self._detener_transmision_live, state=tk.DISABLED)
-        self.btn_detener_tx.pack(side=tk.RIGHT)
-
-        # Tarjeta 2 (fusionada con Métricas): Paso 3 · Tráfico en vivo y métricas (RFC 3550)
-        card_feed = self._crear_tarjeta(izq, " Paso 3 · Tráfico en vivo y métricas (RFC 3550) ", acento="#4F46E5",
-                                        pady=5, title_size=9, inner_pad=(13, 9), hdr_pady=6)
-
-        self.feed_terminal = tk.Text(card_feed, height=3, bg=BG_INNER, fg="#4F46E5",
-                                     font=("Consolas", 8), bd=0, padx=6, pady=4, wrap=tk.NONE)
-        self.feed_terminal.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
-        self.feed_terminal.insert(tk.END, "[SDR-NET] Esperando inicio de transmisión...\n[CONFIG] Puerto UDP 5005 | MTU=1500B | Bloque=987B\n")
-        self.feed_terminal.config(state=tk.DISABLED)
-
-        self.prog_tx = ttk.Progressbar(card_feed, orient=tk.HORIZONTAL, mode="determinate")
-        self.prog_tx.pack(fill=tk.X, pady=(0, 6))
-
-        f_grid = tk.Frame(card_feed, bg=BG_CARD)
-        f_grid.pack(fill=tk.X)
-
-        for col, (titulo, attr) in enumerate([
-            ("PAQUETES", "lbl_kpi_pkts"),
-            ("PÉRDIDAS", "lbl_kpi_perd"),
-            ("RETARDO", "lbl_kpi_ret"),
-            ("JITTER", "lbl_kpi_jit"),
-            ("VELOCIDAD", "lbl_kpi_kbps")
-        ]):
-            f_grid.grid_columnconfigure(col, weight=1, uniform="kpi5")
-            box = tk.Frame(f_grid, bg=BG_INNER, padx=3, pady=4)
-            box.grid(row=0, column=col, sticky="nsew", padx=2)
-            tk.Label(box, text=titulo, font=("Segoe UI", 7, "bold"), fg=TEXT_MUTED, bg=BG_INNER).pack()
-            lbl = tk.Label(box, text="--", font=("Segoe UI", 8, "bold"), fg=TEXT_WHITE, bg=BG_INNER)
-            lbl.pack(pady=(1, 0))
-            setattr(self, attr, lbl)
-
-        self._on_f4_red_change()
-
-        # Panel Derecho: Barra fija inferior Paso 4 + Gráfica Canvas
+        # Panel Derecho: Gráficas comparativas de suma/resta
         der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=8)
         paned.add(der, minsize=500)
 
-        bar_audio = tk.Frame(der, bg=BG_CARD, highlightbackground=BORDER_CARD, highlightthickness=1, padx=14, pady=9)
-        bar_audio.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-
-        f_top = tk.Frame(bar_audio, bg=BG_CARD)
-        f_top.pack(fill=tk.X)
-        tk.Label(
-            f_top, text="Paso 4 · Auditoría Sniffer",
-            font=("Segoe UI", 9, "bold"), fg=TEXT_WHITE, bg=BG_CARD
-        ).pack(side=tk.LEFT)
-
-        f_play_btns = tk.Frame(f_top, bg=BG_CARD)
-        f_play_btns.pack(side=tk.RIGHT)
-
-        self.btn_play_mask = ttk.Button(f_play_btns, text="▶ Espía (sin clave)", style="Pink.TButton",
-                                        command=self._reproducir_audio_enmascarado)
-        self.btn_play_mask.pack(side=tk.LEFT, padx=(0, 6))
-
-        self.btn_play_rec = ttk.Button(f_play_btns, text="▶ Voz recuperada", style="Green.TButton",
-                                       command=self._reproducir_audio_red, state=tk.DISABLED)
-        self.btn_play_rec.pack(side=tk.LEFT)
-
-        f_bot = tk.Frame(bar_audio, bg=BG_INNER, padx=8, pady=4)
-        f_bot.pack(fill=tk.X, pady=(6, 0))
-        tk.Label(
-            f_bot, text="Sin clave: UDP ➔ 'All I Want for Christmas Is You'",
-            font=("Segoe UI", 7, "bold"), fg=COLOR_ALERT, bg=BG_INNER
-        ).pack(side=tk.LEFT)
-        tk.Label(
-            f_bot, text="Con clave: UDP − Máscara ➔ Voz limpia",
-            font=("Segoe UI", 7, "bold"), fg=COLOR_REC, bg=BG_INNER
-        ).pack(side=tk.RIGHT)
-
-        self.fig_red = Figure(figsize=(6.5, 3.6), dpi=105, facecolor=BG_CARD)
+        self.fig_red = Figure(figsize=(6.5, 4.4), dpi=105, facecolor=BG_CARD)
         self.canvas_red = FigureCanvasTkAgg(self.fig_red, master=der)
         self.canvas_red.get_tk_widget().configure(highlightthickness=0, bd=0)
         self.canvas_red.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self._configurar_toolbar(self.canvas_red, der)
 
-        self._plot_red_inicial()
+        self._preparar_estego()
+        self._estego_graficar_suma()
 
-    def _plot_red_inicial(self):
-        self.fig_red.clf()
-        self.ax_scope = self.fig_red.add_subplot(2, 1, 1)
-        self.ax_net = self.fig_red.add_subplot(2, 1, 2)
-
-        for ax in (self.ax_scope, self.ax_net):
-            self._estilizar_eje(ax)
-            ax.tick_params(colors=TEXT_MUTED, labelsize=8)
-            for spine in ax.spines.values():
-                spine.set_color("#E2E8F0")
-
-        # Subplot 1: Osciloscopio del datagrama actual
-        t_ms_pkt = np.arange(SAMPLES_PER_BLOCK) / FS * 1000
-        self.line_scope, = self.ax_scope.plot(t_ms_pkt, np.zeros(SAMPLES_PER_BLOCK),
-                                              color=COLOR_REC, lw=1.2, label="Datagrama 10 ms (480 muestras int16)")
-        self.ax_scope.set_title("Osciloscopio del Datagrama UDP Actual (Pulsa 'Iniciar Transmisión en Vivo')",
-                                fontsize=9, fontweight="bold", color=TEXT_WHITE)
-        self.ax_scope.set_xlabel("Tiempo dentro del datagrama (ms)", color=TEXT_MUTED, fontsize=8)
-        self.ax_scope.set_ylabel("Amplitud [-1, 1]", color=TEXT_MUTED, fontsize=8)
-        self.ax_scope.set_ylim(-1.15, 1.15)
-        self.ax_scope.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-        self.ax_scope.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
-
-        # Subplot 2: Dinámica de Red
-        self.ax_net.set_title("Telemetría de Red — Retardo y Jitter por Datagrama en Tiempo Real (RFC 3550)",
-                              fontsize=9, fontweight="bold", color=TEXT_WHITE)
-        self.ax_net.set_xlabel("Número de Secuencia del Paquete", color=TEXT_MUTED, fontsize=8)
-        self.ax_net.set_ylabel("Milisegundos (ms)", color=TEXT_MUTED, fontsize=8)
-        self.ax_net.set_xlim(0, 641)
-        self.ax_net.set_ylim(0, 2.5)
-        self.line_latencia, = self.ax_net.plot([], [], color=COLOR_CYAN, marker='.', markersize=3, linestyle='', label="Retardo (ms)")
-        self.line_jitter, = self.ax_net.plot([], [], color="#475569", lw=1.2, label="Jitter RFC 3550 (ms)")
-        self.ax_net.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-        self.ax_net.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
-
-        self.fig_red.tight_layout(pad=1.2, h_pad=1.6)
-        self.canvas_red.draw()
-
-    def _on_f4_red_change(self):
-        for w in self.f4_net_info.winfo_children():
-            w.destroy()
-        rol = self.f4_modo_red.get()
-        if rol == "LOCAL":
-            tk.Label(self.f4_net_info, text="Bucle local (127.0.0.1:5005) para pruebas en un equipo.",
-                     font=("Segoe UI", 8), fg=TEXT_MUTED, bg=BG_DARK).pack(anchor="w")
-            self.btn_iniciar_tx.config(text="▶ Iniciar transmisión")
-        elif rol == "EMISOR":
-            f_row = tk.Frame(self.f4_net_info, bg=BG_DARK)
-            f_row.pack(fill=tk.X)
-            tk.Label(f_row, text="IP Destino:", font=("Segoe UI", 8, "bold"), fg="#475569", bg=BG_DARK).pack(side=tk.LEFT)
-            ttk.Entry(f_row, textvariable=self.f4_ip_dest, width=16).pack(side=tk.LEFT, padx=(4, 10))
-            tk.Label(f_row, text="Puerto:", font=("Segoe UI", 8), fg=TEXT_MUTED, bg=BG_DARK).pack(side=tk.LEFT)
-            ttk.Entry(f_row, textvariable=self.f4_puerto, width=6).pack(side=tk.LEFT, padx=(4, 0))
-            self.btn_iniciar_tx.config(text="▶ Enviar por UDP")
-        else:
-            tk.Label(self.f4_net_info,
-                     text=f"Tu IP local: {self.ip_local}  |  PUERTO: {self.f4_puerto.get()}",
-                     font=("Segoe UI", 8, "bold"), fg=COLOR_REC, bg=BG_DARK).pack(anchor="w")
-            tk.Label(self.f4_net_info,
-                     text="Introduce esta IP en el equipo emisor.",
-                     font=("Segoe UI", 7), fg=TEXT_MUTED, bg=BG_DARK).pack(anchor="w")
-            self.btn_iniciar_tx.config(text="● Escuchar en red")
-
-    def _log_f4(self, texto):
-        self.feed_terminal.config(state=tk.NORMAL)
-        self.feed_terminal.insert(tk.END, texto + "\n")
-        self.feed_terminal.see(tk.END)
-        self.feed_terminal.config(state=tk.DISABLED)
-
-    def _error_f4(self, err_msg):
-        self.transmision_en_curso = False
-        self.btn_iniciar_tx.config(state=tk.NORMAL)
-        self.btn_detener_tx.config(state=tk.DISABLED)
-        self._log_f4(f"[ERROR] {err_msg}")
-
-    def _finalizar_f4_tx(self, total_pkts, ip_dest, puerto):
-        self.transmision_en_curso = False
-        self.btn_iniciar_tx.config(state=tk.NORMAL)
-        self.btn_detener_tx.config(state=tk.DISABLED)
-        if self.audio_enmascarado_red is not None:
-            self.btn_play_mask.config(state=tk.NORMAL)
-        self._log_f4(f"\n[OK] Emisor ¡{total_pkts} datagramas enviados a {ip_dest}:{puerto}!")
-
-    # ────────────────────────────────────────────────────────────
-    # CONTROL DE TRANSMISIÓN LIVE (HILOS Y SOCKETS)
-    # ────────────────────────────────────────────────────────────
-    def _iniciar_transmision_live(self):
-        if self.transmision_en_curso:
+    def _preparar_estego(self):
+        """Precalcula paso a paso la suma y cancelación esteganográfica por bloques UDP."""
+        if self.fm_mod is None or self.mascara is None:
             return
-
-        self.transmision_en_curso = True
-        self.detener_transmision_flag = False
-
-        rol = self.f4_modo_red.get()
-        ip_dest = self.f4_ip_dest.get().strip()
-        puerto = int(self.f4_puerto.get())
-        usar_mascara = bool(self.var_mascara.get())
-        modo_rt = bool(self.var_modo_rt.get())
-
-        # Preparar botones y terminal
-        self.btn_iniciar_tx.config(state=tk.DISABLED)
-        self.btn_detener_tx.config(state=tk.NORMAL)
-        self.btn_play_rec.config(state=tk.DISABLED)
-
-        self.feed_terminal.config(state=tk.NORMAL)
-        self.feed_terminal.delete("1.0", tk.END)
-        if rol == "LOCAL":
-            self.feed_terminal.insert(tk.END, f"[TX-LOCAL] Iniciando transmisión UDP en 127.0.0.1:{puerto}...\n")
-        elif rol == "EMISOR":
-            self.feed_terminal.insert(tk.END, f"[EMISOR] Enviando datagramas UDP hacia {ip_dest}:{puerto}...\n")
-        else:
-            self.feed_terminal.insert(tk.END, f"[RECEPTOR] Escuchando en 0.0.0.0:{puerto} (Tu IP: {self.ip_local})\n")
-            self.feed_terminal.insert(tk.END, f"           Esperando paquetes del equipo emisor...\n")
-        self.feed_terminal.config(state=tk.DISABLED)
-
-        # Resetear métricas e historial
-        self.hist_seqs.clear()
-        self.hist_latencia.clear()
-        self.hist_jitter.clear()
-        self.prog_tx["value"] = 0
-
-        bloques_tx = []
-        mask_flag = MASK_ON if usar_mascara else MASK_OFF
-
-        if rol in ("LOCAL", "EMISOR"):
-            bloques_raw = trocear_señal(self.fm_mod, SAMPLES_PER_BLOCK)
-            if usar_mascara:
-                bloques_tx = [aplicar_mascara(b, self.mascara, n_seq=i, bloque=SAMPLES_PER_BLOCK)
-                              for i, b in enumerate(bloques_raw)]
-                self.audio_enmascarado_red = np.concatenate(bloques_tx)
+        n_total = len(self.fm_mod)
+        bloques = trocear_señal(self.fm_mod, SAMPLES_PER_BLOCK)
+        n_mus = len(self.mascara)
+        mus_frags = []
+        suma_frags = []
+        rec_frags = []
+        for i, b in enumerate(bloques):
+            ini = (i * SAMPLES_PER_BLOCK) % n_mus
+            fin = ini + len(b)
+            if fin <= n_mus:
+                m_b = self.mascara[ini:fin]
             else:
-                bloques_tx = bloques_raw
-                self.audio_enmascarado_red = None
+                m_b = np.concatenate([self.mascara[ini:], self.mascara[:fin - n_mus]])
+            s_sum = aplicar_mascara(b, self.mascara, n_seq=i, bloque=SAMPLES_PER_BLOCK)
+            s_rec = retirar_mascara(s_sum, self.mascara, n_seq=i, bloque=SAMPLES_PER_BLOCK)
+            mus_frags.append(m_b)
+            suma_frags.append(s_sum)
+            rec_frags.append(s_rec)
 
-        # Resetear gráficas
-        self._plot_red_inicial()
+        self.estego_fm = self.fm_mod.astype(np.float32)
+        self.estego_mus = np.concatenate(mus_frags)[:n_total].astype(np.float32)
+        self.estego_suma = np.concatenate(suma_frags)[:n_total].astype(np.float32)
+        self.estego_fm_rec = np.concatenate(rec_frags)[:n_total].astype(np.float32)
+        self.estego_voz_rec = demodular_fm(self.estego_fm_rec)
 
-        cfg = {
-            "rol": rol,
-            "ip_dest": ip_dest,
-            "puerto": puerto,
-            "bloques": bloques_tx,
-            "mask_flag": mask_flag,
-            "modo_rt": modo_rt,
-        }
-        threading.Thread(target=self._hilo_transmision_live, args=(cfg,), daemon=True).start()
-
-    def _detener_transmision_live(self):
-        if self.transmision_en_curso:
-            self.detener_transmision_flag = True
-            self._log_f4("[SDR-NET] Deteniendo...")
-
-    def _hilo_transmision_live(self, cfg):
-        sock_tx = None
-        sock_rx = None
-        try:
-            rol = cfg["rol"]
-            puerto = cfg["puerto"]
-            bloques = cfg["bloques"]
-            mask_flag = cfg["mask_flag"]
-            modo_rt = cfg["modo_rt"]
-
-            paquetes_rx = {}
-            metricas = MetricasRed()
-            delay = (BLOCK_MS / 1000.0) if modo_rt else 0.0015
-
-            if rol in ("LOCAL", "RECEPTOR"):
-                sock_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                sock_rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                sock_rx.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
-                bind_ip = "127.0.0.1" if rol == "LOCAL" else "0.0.0.0"
-                try:
-                    sock_rx.bind((bind_ip, puerto))
-                except Exception:
-                    puerto += 1
-                    sock_rx.bind((bind_ip, puerto))
-                sock_rx.settimeout(0.25)
-
-            if rol in ("LOCAL", "EMISOR"):
-                sock_tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                ip_dest = "127.0.0.1" if rol == "LOCAL" else cfg["ip_dest"]
-                total_bloques = len(bloques)
-
-                for i, bloque in enumerate(bloques):
-                    if self.detener_transmision_flag:
-                        break
-
-                    t_tx = time.time()
-                    datagrama = empaquetar(bloque, n_seq=i, mod=MOD_FM, fc=int(FC), mask=mask_flag)
-                    sock_tx.sendto(datagrama, (ip_dest, puerto))
-
-                    if rol == "LOCAL":
-                        try:
-                            data, addr = sock_rx.recvfrom(4096)
-                            t_rx = time.time()
-                            pkt = desempaquetar(data)
-                            metricas.registrar_paquete(pkt, len(data))
-
-                            muestras = pkt['muestras']
-                            if pkt['mask'] == MASK_ON and self.mascara is not None:
-                                muestras = retirar_mascara(muestras, self.mascara, n_seq=pkt['seq'], bloque=SAMPLES_PER_BLOCK)
-
-                            paquetes_rx[pkt['seq']] = muestras
-                            retardo_ms = max(0.05, (t_rx - pkt['timestamp']) * 1000)
-
-                            actualizar_grafica = (i % 12 == 0) or (i == total_bloques - 1)
-                            log_line = (i == 0) or (i % 25 == 24) or (i == total_bloques - 1)
-                            self.cola_eventos.put(("PAQUETE", (
-                                i + 1, total_bloques, pkt['seq'], retardo_ms,
-                                metricas.jitter, len(data), pkt['mask'] == MASK_ON,
-                                muestras, actualizar_grafica, log_line
-                            )))
-                        except socket.timeout:
-                            pass
-                    else:
-                        # Modo EMISOR hacia otro PC
-                        actualizar_grafica = (i % 12 == 0) or (i == total_bloques - 1)
-                        log_line = (i == 0) or (i % 25 == 24) or (i == total_bloques - 1)
-                        self.cola_eventos.put(("PAQUETE", (
-                            i + 1, total_bloques, i, 0.0,
-                            0.0, len(datagrama), mask_flag == MASK_ON,
-                            bloque, actualizar_grafica, log_line
-                        )))
-
-                    t_transcurrido = time.time() - t_tx
-                    t_espera = max(0, delay - t_transcurrido)
-                    if t_espera > 0:
-                        time.sleep(t_espera)
-
-                if rol == "EMISOR" and not self.detener_transmision_flag:
-                    eof = empaquetar(np.zeros(4, dtype=np.float32), n_seq=0xFFFFFFFF, mod=MOD_FM, fc=int(FC), mask=mask_flag)
-                    for _ in range(3):
-                        sock_tx.sendto(eof, (ip_dest, puerto))
-                        time.sleep(0.02)
-                    self.cola_eventos.put(("F4_TX_FIN", (total_bloques, ip_dest, puerto)))
-                    return
-
-            elif rol == "RECEPTOR":
-                ultimo_t = None
-                total_est = 641
-                rx_raw_list = []
-
-                while not self.detener_transmision_flag:
-                    try:
-                        data, addr = sock_rx.recvfrom(4096)
-                        pkt = desempaquetar(data)
-                        if pkt['seq'] == 0xFFFFFFFF:
-                            break
-                        t_rx = time.time()
-                        if ultimo_t is None:
-                            self.cola_eventos.put(("F4_LOG", (f"[RX] ¡Recibiendo flujo desde {addr[0]}:{addr[1]}!",)))
-                        ultimo_t = t_rx
-
-                        metricas.registrar_paquete(pkt, len(data))
-                        rx_raw_list.append(pkt['muestras'])
-
-                        muestras = pkt['muestras']
-                        if pkt['mask'] == MASK_ON and self.mascara is not None:
-                            muestras = retirar_mascara(muestras, self.mascara, n_seq=pkt['seq'], bloque=SAMPLES_PER_BLOCK)
-
-                        paquetes_rx[pkt['seq']] = muestras
-                        retardo_ms = max(0.05, abs(t_rx - pkt['timestamp']) * 1000)
-                        if retardo_ms > 5000:
-                            retardo_ms = 1.5
-
-                        n_rx = len(paquetes_rx)
-                        actualizar_grafica = (n_rx % 12 == 0)
-                        log_line = (n_rx == 1) or (n_rx % 25 == 0)
-                        self.cola_eventos.put(("PAQUETE", (
-                            n_rx, max(total_est, n_rx), pkt['seq'], retardo_ms,
-                            metricas.jitter, len(data), pkt['mask'] == MASK_ON,
-                            muestras, actualizar_grafica, log_line
-                        )))
-                    except socket.timeout:
-                        if ultimo_t is not None and (time.time() - ultimo_t) > 1.8:
-                            break
-                        continue
-                    except ValueError:
-                        continue
-
-                if rx_raw_list:
-                    self.audio_enmascarado_red = np.concatenate(rx_raw_list)
-
-            if self.detener_transmision_flag:
-                self.cola_eventos.put(("CANCEL", ()))
-                return
-
-            if paquetes_rx:
-                seqs_ordenadas = sorted(paquetes_rx.keys())
-                señal_fm_reensamblada = np.concatenate([paquetes_rx[s] for s in seqs_ordenadas])
-                audio_recuperado = demodular_fm(señal_fm_reensamblada)
-                resumen = metricas.resumen()
-                self.cola_eventos.put(("FIN", (audio_recuperado, resumen)))
-            else:
-                self.cola_eventos.put(("CANCEL", ()))
-
-        except Exception as e:
-            self.cola_eventos.put(("F4_ERROR", (f"{type(e).__name__}: {e}",)))
-        finally:
-            if sock_tx is not None:
-                try:
-                    sock_tx.close()
-                except Exception:
-                    pass
-            if sock_rx is not None:
-                try:
-                    sock_rx.close()
-                except Exception:
-                    pass
-
-    def _notificar_paquete_live(self, num_pkt, total_pkts, pkt_seq, retardo_ms,
-                                jitter_ms, tamaño_bytes, con_mascara, muestras_bloque,
-                                actualizar_grafica, log_line=True):
-        pct = min(100.0, (num_pkt / max(1, total_pkts)) * 100)
-        self.prog_tx["value"] = pct
-
-        if log_line:
-            estado_mask = "MASK" if con_mascara else "RAW "
-            msg = f"[UDP] #{pkt_seq:03d} ({tamaño_bytes}B) | {retardo_ms:.2f}ms | Jit:{jitter_ms:.2f}ms | {estado_mask}\n"
-            self.feed_terminal.config(state=tk.NORMAL)
-            self.feed_terminal.insert(tk.END, msg)
-            self.feed_terminal.see(tk.END)
-            self.feed_terminal.config(state=tk.DISABLED)
-
-        # KPIs
-        self.lbl_kpi_pkts.config(text=f"{num_pkt}/{total_pkts}")
-        self.lbl_kpi_perd.config(text="0.0%", fg=COLOR_REC)
-        self.lbl_kpi_ret.config(text=f"{retardo_ms:.2f} ms")
-        self.lbl_kpi_jit.config(text=f"{jitter_ms:.2f} ms")
-        self.lbl_kpi_kbps.config(text=f"{tamaño_bytes * 8 / (BLOCK_MS / 1000) / 1000:.0f} kbps")
-
-        # Actualizar datos de gráficas
-        self.hist_seqs.append(pkt_seq)
-        self.hist_latencia.append(retardo_ms)
-        self.hist_jitter.append(jitter_ms)
-
-        if actualizar_grafica:
-            if len(muestras_bloque) == SAMPLES_PER_BLOCK:
-                color_scope = "#4F46E5" if con_mascara else COLOR_REC
-                self.line_scope.set_ydata(muestras_bloque)
-                self.line_scope.set_color(color_scope)
-                tipo_txt = "Con máscara musical" if con_mascara else "FM directa"
-                self.ax_scope.set_title(f"Datagrama #{pkt_seq:03d} en Vivo ({len(muestras_bloque)} muestras) — {tipo_txt}",
-                                        color=TEXT_WHITE, fontsize=9, fontweight="bold")
-
-            self.line_latencia.set_data(self.hist_seqs, self.hist_latencia)
-            self.line_jitter.set_data(self.hist_seqs, self.hist_jitter)
-
-            max_y = max(2.5, max(self.hist_latencia[-20:] or [1.0]) * 1.3)
-            self.ax_net.set_ylim(0, max_y)
-
-            self.canvas_red.draw_idle()
-
-    def _finalizar_transmision_live(self, audio_recuperado, resumen):
-        self.transmision_en_curso = False
-        self.audio_recibido_red = audio_recuperado
-
-        self.btn_iniciar_tx.config(state=tk.NORMAL)
-        self.btn_detener_tx.config(state=tk.DISABLED)
-        self.btn_play_rec.config(state=tk.NORMAL)
-        self.btn_play_mask.config(state=tk.NORMAL)
-
-        # Mensaje final en terminal
-        self.feed_terminal.config(state=tk.NORMAL)
-        self.feed_terminal.insert(tk.END, f"\n[OK] Transmisión completada ({resumen['paquetes_recibidos']} paquetes recibidos)\n")
-        self.feed_terminal.insert(tk.END, f"   Pérdidas: {resumen['perdida_pct']:.1f}% | Retardo Medio: {resumen['retardo_medio_ms']:.2f} ms | Jitter: {resumen['jitter_ms']:.2f} ms\n")
-        self.feed_terminal.see(tk.END)
-        self.feed_terminal.config(state=tk.DISABLED)
-
-        # Mostrar gráfica final en ventana con voz activa
-        self.ax_scope.cla()
-        self.ax_scope.set_facecolor(BG_INNER)
-        for spine in self.ax_scope.spines.values():
-            spine.set_color("#E2E8F0")
-
+    def _get_estego_slice(self, n_ms: float = 25.0):
+        """Ventana temporal fija de 25 ms sobre zona activa de voz para alinear las gráficas."""
         i0, i1 = self._get_f5_voiced_slice()
-        i1 = min(i1, len(audio_recuperado))
-        t_ms = (np.arange(i0, i1) / FS) * 1000
+        n_w = min(len(self.voz), max(1, int(round(n_ms / 1000.0 * FS))))
+        mid = (i0 + i1) // 2
+        s0 = max(0, min(mid - n_w // 2, len(self.voz) - n_w))
+        return s0, s0 + n_w
 
-        self.ax_scope.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.45, lw=1.5, label="Voz Original")
-        self.ax_scope.plot(t_ms, audio_recuperado[i0:i1], color=COLOR_REC, lw=1.1, label="Voz Reconstruida tras Red UDP")
-        self.ax_scope.set_title("Transmision Completada: Voz Reconstruida tras Sockets UDP (0.0% Perdida)",
-                                color="#059669", fontsize=10, fontweight="bold")
-        self.ax_scope.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
-        self.ax_scope.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
-        self.ax_scope.set_ylim(-1.2, 1.2)
-        self.ax_scope.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
-        self.ax_scope.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-
-        self.fig_red.tight_layout(pad=1.2, h_pad=1.6)
-        self.canvas_red.draw()
-
-    def _cancelar_transmision_live(self):
-        self.transmision_en_curso = False
-        self.btn_iniciar_tx.config(state=tk.NORMAL)
-        self.btn_detener_tx.config(state=tk.DISABLED)
-
-        self.feed_terminal.config(state=tk.NORMAL)
-        self.feed_terminal.insert(tk.END, "\n[Detenido] Transmisión detenida por el usuario.\n")
-        self.feed_terminal.see(tk.END)
-        self.feed_terminal.config(state=tk.DISABLED)
-
-    def _on_f4_mask_change(self):
-        if self.var_mascara.get():
-            self.lbl_estado_mask.config(text="● Tráfico camuflado (Máscara musical ON)", fg=ACCENT)
-        else:
-            self.lbl_estado_mask.config(text="● Tráfico sin cifrar (Máscara OFF)", fg=COLOR_ALERT)
-
-    def _graficar_auditoria_red(self, sig, titulo, color):
+    def _estego_graficar_2p(self, sig, titulo, color, nota_espectro):
         self.fig_red.clf()
         ax1 = self.fig_red.add_subplot(2, 1, 1)
         ax2 = self.fig_red.add_subplot(2, 1, 2)
-
         for ax in (ax1, ax2):
             self._estilizar_eje(ax)
             ax.tick_params(colors=TEXT_MUTED, labelsize=8)
             for spine in ax.spines.values():
                 spine.set_color("#E2E8F0")
 
-        n_win = min(len(sig), int(0.040 * FS))
-        if len(sig) > n_win:
-            peak_idx = int(np.argmax(np.abs(sig)))
-            start = max(0, min(peak_idx - n_win // 3, len(sig) - n_win))
-        else:
-            start = 0
-        end = start + n_win
-        t_ms = np.arange(start, end) / FS * 1000
-
-        ax1.plot(t_ms, sig[start:end], color=color, lw=1.2)
-        ax1.set_title(f"{titulo} — Onda Temporal (40 ms activos)", fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
+        s0, s1 = self._get_estego_slice(25.0)
+        t_ms = np.arange(s0, s1) / FS * 1000.0
+        ax1.plot(t_ms, sig[s0:s1], color=color, lw=1.15)
+        ax1.set_title(f"{titulo} — Ventana activa de 25 ms", fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
         ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylabel("Amplitud [-1, 1]", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylim(-1.15, 1.15)
         ax1.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        N = len(sig)
-        mags = 20 * np.log10(np.abs(np.fft.rfft(sig)) / max(1, N) + 1e-12)
-        freqs = np.fft.rfftfreq(N, 1 / FS) / 1000
-        ax2.plot(freqs, mags, color=color, lw=0.9)
-        ax2.set_title("Espectro de Frecuencias (FFT 0–4 kHz)", fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
+        n_pts = len(sig)
+        mags = 20 * np.log10(np.abs(np.fft.rfft(sig)) / max(1, n_pts) + 1e-12)
+        freqs = np.fft.rfftfreq(n_pts, 1.0 / FS) / 1000.0
+        ax2.plot(freqs, mags, color=color, lw=0.9, label=nota_espectro)
+        ax2.axvline(4.5, color="#7C3AED", linestyle="--", lw=1.0, alpha=0.8, label="Corte oído/espía (4,5 kHz)")
+        ax2.axvline(8.0, color=COLOR_VOZ, linestyle=":", lw=1.1, alpha=0.85, label="Portadora FM (8 kHz)")
+        ax2.set_title("Espectro de Frecuencias (FFT 0–20 kHz)", fontsize=9, fontweight="bold", color=TEXT_WHITE, loc="left")
         ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
         ax2.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
-        ax2.set_xlim(0, 4.0)
+        ax2.set_xlim(0, 20.0)
         ax2.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
+        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
 
-        self.fig_red.tight_layout(pad=1.2, h_pad=1.6)
+        self.fig_red.tight_layout(pad=1.1, h_pad=1.4)
         self.canvas_red.draw()
 
-    def _reproducir_audio_enmascarado(self):
-        if self.audio_enmascarado_red is not None:
-            sig = self.audio_enmascarado_red
-        elif self.mascara is not None:
-            sig = self.mascara[:len(self.voz)]
-        else:
-            return
-        self._log_f4("[ESPÍA] Interceptando paquetes SIN clave: solo se escucha 'All I Want for Christmas Is You' (voz oculta).")
-        self._graficar_auditoria_red(sig, "Sniffer (Sin clave) — Señal Enmascarada en Red", COLOR_ALERT)
-        self.reproducir_audio(self._preparar_audio_espia(sig))
+    def _estego_ver_fm(self):
+        if self.estego_fm is None:
+            self._preparar_estego()
+        self._estego_graficar_2p(
+            self.estego_fm,
+            "Paso 1 · Señal FM Original (Voz modulada a 8 kHz)",
+            COLOR_VOZ,
+            "Energía FM alrededor de 8 kHz"
+        )
+        self.reproducir_audio(self.estego_fm)
 
-    def _reproducir_audio_red(self):
-        if self.audio_recibido_red is not None:
-            self._graficar_auditoria_red(self.audio_recibido_red, "Receptor Legítimo (Con clave) — Voz Recuperada", COLOR_REC)
-            self.reproducir_audio(self.audio_recibido_red)
+    def _estego_ver_mascara(self):
+        if self.estego_mus is None:
+            self._preparar_estego()
+        self._estego_graficar_2p(
+            self.estego_mus,
+            "Paso 2 · Máscara Musical Clave ('All I Want for Christmas')",
+            "#7C3AED",
+            "Armónicos musicales en 0–4 kHz"
+        )
+        self.reproducir_audio(self.estego_mus)
+
+    def _estego_graficar_suma(self):
+        if self.estego_suma is None:
+            self._preparar_estego()
+        self.fig_red.clf()
+        ax1 = self.fig_red.add_subplot(3, 1, 1)
+        ax2 = self.fig_red.add_subplot(3, 1, 2, sharex=ax1)
+        ax3 = self.fig_red.add_subplot(3, 1, 3, sharex=ax1)
+
+        s0, s1 = self._get_estego_slice(25.0)
+        t_ms = np.arange(s0, s1) / FS * 1000.0
+
+        paneles = [
+            (ax1, 0.5 * self.estego_fm[s0:s1], COLOR_VOZ, (-0.65, 0.65),
+             "1) Portadora FM escalada:  0,5 · FM[n]   (voz camuflada en 8 kHz)"),
+            (ax2, 0.5 * self.estego_mus[s0:s1], "#7C3AED", (-0.65, 0.65),
+             "2) + Máscara clave:  0,5 · Música[Seq]   (villancico audible en 0–4 kHz)"),
+            (ax3, self.estego_suma[s0:s1], COLOR_ALERT, (-1.15, 1.15),
+             "3) = Señal SUMA enviada por UDP:  y[n] = 0,5·FM + 0,5·Música   (Espía oye música)"),
+        ]
+        for idx, (ax, ys, col, ylims, titulo) in enumerate(paneles):
+            self._estilizar_eje(ax)
+            ax.tick_params(colors=TEXT_MUTED, labelsize=8, labelbottom=(idx == 2))
+            for spine in ax.spines.values():
+                spine.set_color("#E2E8F0")
+            ax.plot(t_ms, ys, color=col, lw=1.05)
+            ax.set_title(titulo, fontsize=8.5, fontweight="bold", color=TEXT_WHITE, loc="left")
+            ax.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
+            ax.set_ylim(*ylims)
+            ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
+
+        ax3.set_xlabel("Tiempo (ms) — Misma ventana de 25 ms alineada muestra a muestra", color=TEXT_MUTED, fontsize=8)
+        self.fig_red.tight_layout(pad=1.0, h_pad=0.8)
+        self.canvas_red.draw()
+
+    def _estego_ver_suma(self):
+        self._estego_graficar_suma()
+        self.reproducir_audio(self._preparar_audio_espia(self.estego_suma))
+
+    def _estego_ver_resta(self):
+        if self.estego_fm_rec is None:
+            self._preparar_estego()
+        self.fig_red.clf()
+        ax1 = self.fig_red.add_subplot(3, 1, 1)
+        ax2 = self.fig_red.add_subplot(3, 1, 2, sharex=ax1)
+        ax3 = self.fig_red.add_subplot(3, 1, 3, sharex=ax1)
+
+        s0, s1 = self._get_estego_slice(25.0)
+        t_ms = np.arange(s0, s1) / FS * 1000.0
+        err_max = float(np.max(np.abs(self.estego_fm - self.estego_fm_rec)))
+
+        for idx, ax in enumerate((ax1, ax2, ax3)):
+            self._estilizar_eje(ax)
+            ax.tick_params(colors=TEXT_MUTED, labelsize=8, labelbottom=(idx == 2))
+            for spine in ax.spines.values():
+                spine.set_color("#E2E8F0")
+            ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
+            ax.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
+
+        ax1.plot(t_ms, 2.0 * self.estego_suma[s0:s1], color=COLOR_ALERT, lw=1.0)
+        ax1.set_title("1) Señal recibida × 2:  2 · y[n] = FM[n] + Música[Seq]",
+                      fontsize=8.5, fontweight="bold", color=TEXT_WHITE, loc="left")
+        ax1.set_ylim(-2.1, 2.1)
+
+        ax2.plot(t_ms, -self.estego_mus[s0:s1], color="#7C3AED", lw=1.1)
+        ax2.set_title("2) − Máscara sincronizada por Seq:  − Música[Seq]",
+                      fontsize=8.5, fontweight="bold", color=TEXT_WHITE, loc="left")
+        ax2.set_ylim(-1.15, 1.15)
+
+        ax3.plot(t_ms, self.estego_fm[s0:s1], color=COLOR_VOZ, lw=1.6, alpha=0.45, linestyle="--", label="FM original")
+        ax3.plot(t_ms, self.estego_fm_rec[s0:s1], color=COLOR_REC, lw=1.0, label=f"FM recuperada (error max={err_max:.1e})")
+        ax3.set_title("3) = FM original despejada (RESTA):  FM[n]  →  Demodulación a voz limpia",
+                      fontsize=8.5, fontweight="bold", color=COLOR_REC, loc="left")
+        ax3.set_ylim(-1.15, 1.15)
+        ax3.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
+        ax3.set_xlabel("Tiempo (ms) — Misma ventana de 25 ms alineada muestra a muestra", color=TEXT_MUTED, fontsize=8)
+
+        self.fig_red.tight_layout(pad=1.0, h_pad=0.8)
+        self.canvas_red.draw()
+        self.reproducir_audio(self.estego_voz_rec)
 
     # ────────────────────────────────────────────────────────────
     # RENDERIZADO DE GRÁFICAS OSCURAS Y ELEGANTES
@@ -2727,6 +2352,9 @@ class SDRModernApp(tk.Tk):
                 fg=COLOR_REC
             )
             self.btn_entrar_lab.config(state=tk.NORMAL)
+        self._preparar_estego()
+        if hasattr(self, "fig_red"):
+            self._estego_graficar_suma()
         self._plot_f5_inicial()
 
     def _on_voz_error(self, err):
