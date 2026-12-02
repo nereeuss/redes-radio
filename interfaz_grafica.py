@@ -1929,13 +1929,26 @@ class SDRModernApp(tk.Tk):
             start = 0
         end = start + n_muestras_plot
         t_ms = np.arange(start, end) / FS * 1000
-        ax1.plot(t_ms, señal[start:end], color=color, lw=1.2)
+        seg = señal[start:end]
+        es_am_mod = (
+            hasattr(self, "am_mod") and señal is self.am_mod
+            and hasattr(self, "voz") and self.voz is not None and len(self.voz) == len(señal)
+        )
+        if es_am_mod:
+            ax1.plot(t_ms, seg, color=color, lw=0.9, alpha=0.85, label="Señal AM (8 kHz)")
+            env = 1.0 + KA * self.voz[start:end]
+            ax1.plot(t_ms, env, color=COLOR_ALERT, lw=1.5, linestyle="--", label="Envolvente (voz)")
+            ax1.plot(t_ms, -env, color=COLOR_ALERT, lw=1.5, linestyle="--")
+            ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
+        else:
+            ax1.plot(t_ms, seg, color=color, lw=1.2)
         self._estilizar_eje(ax1)
         self._estilizar_eje(ax2)
+        pico_seg = max(1.0, float(np.max(np.abs(seg)))) if len(seg) else 1.0
         ax1.set_title(f"{titulo} (10 ms)", fontsize=9.5, fontweight="bold", color=TEXT_WHITE, loc="left", pad=8)
         ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
-        ax1.set_ylabel("Amplitud [-1, 1]", color=TEXT_MUTED, fontsize=8)
-        ax1.set_ylim(-1.15, 1.15)
+        ax1.set_ylabel("Amplitud" if pico_seg > 1.05 else "Amplitud [-1, 1]", color=TEXT_MUTED, fontsize=8)
+        ax1.set_ylim(-pico_seg * 1.12, pico_seg * 1.12)
         ax1.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
         # 2. Gráfica Espectro FFT
