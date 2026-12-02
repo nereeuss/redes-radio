@@ -1919,10 +1919,14 @@ class SDRModernApp(tk.Tk):
             for spine in ax.spines.values():
                 spine.set_color("#E2E8F0")
 
-        # 1. Gráfica Temporal (ventana de 10 ms centrada en el pico activo de voz)
-        n_muestras_plot = min(len(señal), int(0.010 * FS))
+        # 1. Gráfica Temporal (5 ms en FM modulada para ver compresión/estiramiento, 10 ms en el resto)
+        tiene_voz = hasattr(self, "voz") and self.voz is not None and len(self.voz) == len(señal)
+        es_am_mod = hasattr(self, "am_mod") and señal is self.am_mod and tiene_voz
+        es_fm_mod = hasattr(self, "fm_mod") and señal is self.fm_mod and tiene_voz
+        dur_win_ms = 5 if es_fm_mod else 10
+        n_muestras_plot = min(len(señal), int((dur_win_ms / 1000.0) * FS))
         if len(señal) > n_muestras_plot:
-            ref = self.voz if (hasattr(self, "voz") and self.voz is not None and len(self.voz) == len(señal)) else señal
+            ref = self.voz if tiene_voz else señal
             peak_idx = int(np.argmax(np.abs(ref)))
             start = max(0, min(peak_idx - n_muestras_plot // 2, len(señal) - n_muestras_plot))
         else:
@@ -1930,22 +1934,22 @@ class SDRModernApp(tk.Tk):
         end = start + n_muestras_plot
         t_ms = np.arange(start, end) / FS * 1000
         seg = señal[start:end]
-        es_am_mod = (
-            hasattr(self, "am_mod") and señal is self.am_mod
-            and hasattr(self, "voz") and self.voz is not None and len(self.voz) == len(señal)
-        )
         if es_am_mod:
             ax1.plot(t_ms, seg, color=color, lw=0.9, alpha=0.85, label="Señal AM (8 kHz)")
             env = 1.0 + KA * self.voz[start:end]
             ax1.plot(t_ms, env, color=COLOR_ALERT, lw=1.5, linestyle="--", label="Envolvente (voz)")
             ax1.plot(t_ms, -env, color=COLOR_ALERT, lw=1.5, linestyle="--")
             ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
+        elif es_fm_mod:
+            ax1.plot(t_ms, seg, color=color, lw=1.0, alpha=0.80, label="Señal FM (amplitud cte.)")
+            ax1.plot(t_ms, self.voz[start:end], color=COLOR_ALERT, lw=1.8, linestyle="--", label="Voz (controla frecuencia)")
+            ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
         else:
             ax1.plot(t_ms, seg, color=color, lw=1.2)
         self._estilizar_eje(ax1)
         self._estilizar_eje(ax2)
         pico_seg = max(1.0, float(np.max(np.abs(seg)))) if len(seg) else 1.0
-        ax1.set_title(f"{titulo} (10 ms)", fontsize=9.5, fontweight="bold", color=TEXT_WHITE, loc="left", pad=8)
+        ax1.set_title(f"{titulo} ({dur_win_ms} ms)", fontsize=9.5, fontweight="bold", color=TEXT_WHITE, loc="left", pad=8)
         ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylabel("Amplitud" if pico_seg > 1.05 else "Amplitud [-1, 1]", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylim(-pico_seg * 1.12, pico_seg * 1.12)
