@@ -34,6 +34,7 @@ import socket
 import struct
 import time
 import queue
+import random
 
 # Activar nitidez HD (HiDPI) en Windows para evitar texto y gráficas borrosas
 if sys.platform == "win32":
@@ -103,6 +104,57 @@ KA = 0.90          # Índice AM
 KF = 3_500.0       # Desviación FM (3.5 kHz para auténtica ventaja FM)
 CORTE_LP = 3_800.0 # Filtro paso-bajo voz general
 CORTE_FM = 3_200.0 # Filtro desénfasis FM (elimina siseo triangular de alta frecuencia)
+
+# Condiciones de canal y red configurables en Pestaña 6 (bits 2-3 de m_code SDR5)
+F5_RUIDO_OPCIONES = {
+    "Sin ruido": (0, None),
+    "Leve (22 dB)": (1, 22.0),
+    "Medio (15 dB)": (2, 15.0),
+    "Fuerte (8 dB)": (3, 8.0),
+}
+F5_RUIDO_POR_CODE = {0: None, 1: 22.0, 2: 15.0, 3: 8.0}
+F5_PERDIDAS_OPCIONES = ("0 % (Ideal)", "Solo #25", "5 % azar", "15 % azar", "Ráfaga (10)")
+F5_RED_SIM_OPCIONES = ("Estable", "Jitter Wi-Fi", "Desorden (Seq)", "Jitter + Desorden")
+
+
+def _inyectar_ruido_bloque_f5(sig: np.ndarray, snr_db: float) -> np.ndarray:
+    """Inyecta ruido blanco gaussiano (AWGN) en float32 según la SNR objetivo."""
+    pot_sig = max(0.05, float(np.mean(sig ** 2)))
+    pot_ruido = pot_sig / (10.0 ** (snr_db / 10.0))
+    ruido = np.random.normal(0.0, np.sqrt(pot_ruido), len(sig))
+    return (sig + ruido).astype(np.float32)
+
+
+def _demodular_f5_fm(señal_rx: np.ndarray, fc: float, kf: float, fs: int = FS) -> np.ndarray:
+    """Demodula FM con filtro paso-banda IF dinámico centrado en fc y paso-bajo de voz."""
+    s_if = señal_rx
+    bw = float(kf) + 3800.0
+    lo = max(500.0, float(fc) - bw)
+    hi = min(fs / 2.0 - 500.0, float(fc) + bw)
+    if len(señal_rx) > 30 and lo < hi - 500.0:
+        b_bp, a_bp = butter(4, [lo / (fs / 2.0), hi / (fs / 2.0)], btype="band")
+        s_if = filtfilt(b_bp, a_bp, señal_rx).astype(np.float32)
+    demod = demodular_fm_bloque(s_if, fc=fc, kf=kf, fs=fs)
+    if len(demod) > 30:
+        b_lp, a_lp = butter(4, CORTE_FM / (fs / 2.0), btype="low")
+        demod = filtfilt(b_lp, a_lp, demod).astype(np.float32)
+    return demod
+
+
+def _decodificar_bloque_sdr5(payload_bytes: bytes, mc: int, s_num: int,
+                             mascara: np.ndarray, bloque_ref: int):
+    """Deserializa un bloque SDR5, inyecta AWGN si aplica y retira máscara musical."""
+    modo_pkt = "FM" if (mc & 1) else "AM"
+    con_mask_pkt = bool(mc & 2)
+    snr_pkt = F5_RUIDO_POR_CODE.get((mc >> 2) & 0x03)
+    m_rx_raw = deserializar_bloque(payload_bytes)
+    if snr_pkt is not None:
+        m_rx_raw = _inyectar_ruido_bloque_f5(m_rx_raw, snr_pkt)
+    if con_mask_pkt and mascara is not None:
+        m_rx = retirar_mascara(m_rx_raw, mascara, n_seq=s_num - 1, bloque=bloque_ref)
+    else:
+        m_rx = m_rx_raw
+    return modo_pkt, con_mask_pkt, snr_pkt, m_rx_raw, m_rx
 
 # Paleta Tema Claro Suave (Notion / Apple / Stripe)
 BG_DARK = "#F8FAFC"       # Gris Perla suave (fondo general)
@@ -267,8 +319,10 @@ class SDRModernApp(tk.Tk):
         self.f5_puerto = tk.IntVar(value=5018)
         self.f5_modo = tk.StringVar(value="FM")
         self.f5_fc = tk.DoubleVar(value=FC_FM_DEFAULT)
-        self.f5_param = tk.DoubleVar(value=KF_DEFAULT)
-        self.f5_sim_perdida = tk.BooleanVar(value=False)
+        self.f5_param = tk.DoubleVar(value=KF)
+        self.f5_ruido_modo = tk.StringVar(value="Sin ruido")
+        self.f5_perdidas_modo = tk.StringVar(value="0 % (Ideal)")
+        self.f5_red_sim_modo = tk.StringVar(value="Estable")
         self.f5_usar_mascara = tk.BooleanVar(value=False)
         self.f5_ultimo_con_mascara = False
         self.f5_tam_bloque = tk.IntVar(value=512)
@@ -904,12 +958,16 @@ class SDRModernApp(tk.Tk):
             total_est = 601
             modo_5 = "FM"
             con_mask_5 = False
+            snr_canal_5 = None
             bloque_f5 = 512
             fc_5 = FC_FM_DEFAULT
-            param_5 = KF_DEFAULT
+            param_5 = KF
             jitter = 0.0
             prev_rx = 0.0
             prev_tx = 0.0
+            max_seq_visto = 0
+            reordenados = 0
+            raw_espia_dict = {}
 
             while not self.rx_detener_flag:
                 try:
@@ -921,12 +979,17 @@ class SDRModernApp(tk.Tk):
                         if mc == 99:
                             break
                         proto = "F5"
-                        modo_5 = "FM" if (mc & 1) else "AM"
-                        con_mask_5 = bool(mc & 2)
                         fc_5, param_5, total_est = f_c, p_val, t_tot
-                        muestras_raw = deserializar_bloque(data[HDR5_SIZE:HDR5_SIZE + pay_len])
+                        if s_num < max_seq_visto:
+                            reordenados += 1
+                        max_seq_visto = max(max_seq_visto, s_num)
                         if s_num == 1:
-                            bloque_f5 = len(muestras_raw)
+                            bloque_f5 = max(1, pay_len // 2)
+                        modo_5, con_mask_5, snr_pkt, muestras_raw, muestras = _decodificar_bloque_sdr5(
+                            data[HDR5_SIZE:HDR5_SIZE + pay_len], mc, s_num, self.mascara, bloque_f5
+                        )
+                        if snr_pkt is not None:
+                            snr_canal_5 = snr_pkt
                         if ultimo_t is None:
                             etq_log = f"{modo_5}+Mask" if con_mask_5 else modo_5
                             self.cola_eventos.put(("RX_LOG", (f"[RX] Flujo Fase 5 ({etq_log}) desde {addr[0]}:{addr[1]}",)))
@@ -934,11 +997,8 @@ class SDRModernApp(tk.Tk):
                         if prev_rx > 0 and ts > 0:
                             jitter += (abs((t_rx - prev_rx) - (ts - prev_tx)) - jitter) / 16.0
                         prev_rx, prev_tx = t_rx, ts
-                        if con_mask_5 and self.mascara is not None:
-                            raw_espia.append(muestras_raw)
-                            muestras = retirar_mascara(muestras_raw, self.mascara, n_seq=s_num - 1, bloque=bloque_f5)
-                        else:
-                            muestras = muestras_raw
+                        if con_mask_5:
+                            raw_espia_dict[s_num] = muestras_raw
                         bloques_rx[s_num] = muestras
                         n_rx = len(bloques_rx)
                         etq_pkt = f"F5 {modo_5}+Mask" if con_mask_5 else f"F5 {modo_5}"
@@ -990,9 +1050,16 @@ class SDRModernApp(tk.Tk):
                 if modo_5 == "AM":
                     audio_rec, _ = demodular_am_bloque(señal_rx, fc=fc_5, ka=param_5, fs=FS, sample_offset=0)
                 else:
-                    audio_rec = demodular_fm_bloque(señal_rx, fc=fc_5, kf=param_5, fs=FS)
-                espia_sig = np.concatenate(raw_espia) if raw_espia else None
-                proto_lbl = f"Fase 5 ({modo_5} + Máscara)" if espia_sig is not None else f"Fase 5 ({modo_5})"
+                    audio_rec = _demodular_f5_fm(señal_rx, fc=fc_5, kf=param_5, fs=FS)
+                espia_sig = np.concatenate([raw_espia_dict[s] for s in sorted(raw_espia_dict.keys())]) if raw_espia_dict else None
+                extras = []
+                if espia_sig is not None:
+                    extras.append("Máscara")
+                if snr_canal_5 is not None:
+                    extras.append(f"Ruido {snr_canal_5:.0f} dB")
+                proto_lbl = f"Fase 5 ({modo_5} + {' + '.join(extras)})" if extras else f"Fase 5 ({modo_5})"
+                if reordenados > 0:
+                    self.cola_eventos.put(("RX_LOG", (f"[RX] Reordenados por Seq: {reordenados} bloques fuera de orden.",)))
             else:
                 audio_rec = demodular_fm(señal_rx)
                 espia_sig = np.concatenate(raw_espia) if raw_espia else None
@@ -1721,14 +1788,14 @@ class SDRModernApp(tk.Tk):
         paned = tk.PanedWindow(self.tab_fase5, orient=tk.HORIZONTAL, bg=BG_DARK, bd=0, sashwidth=4)
         paned.pack(fill=tk.BOTH, expand=True, pady=4)
 
-        izq = self._crear_panel_izq_scroll(paned, width=455)
+        izq = self._crear_panel_izq_scroll(paned, width=455, pad=(10, 4))
 
         tk.Label(izq, text="Fase 5: Radio AM/FM en Vivo por Red UDP", font=("Segoe UI", 11, "bold"),
-                 fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w", pady=(0, 4))
+                 fg=TEXT_WHITE, bg=BG_DARK).pack(anchor="w", pady=(0, 3))
 
         # Tarjeta 0: Modo de Red (Local vs PC a PC)
         card_red = self._crear_tarjeta(izq, " Paso 1 · Conexión de red ", acento="#4F46E5",
-                                       pady=4, title_size=9, inner_pad=(13, 8), hdr_pady=5)
+                                       pady=3, title_size=9, inner_pad=(12, 6), hdr_pady=4)
 
         f_roles = tk.Frame(card_red, bg=BG_CARD)
         f_roles.pack(fill=tk.X, pady=(0, 4))
@@ -1745,14 +1812,14 @@ class SDRModernApp(tk.Tk):
             ).pack(side=tk.LEFT, padx=(0, 6))
 
         self.f5_net_info = tk.Frame(card_red, bg=BG_DARK, padx=8, pady=5)
-        self.f5_net_info.pack(fill=tk.X, pady=(4, 0))
+        self.f5_net_info.pack(fill=tk.X, pady=(3, 0))
 
-        # Tarjeta 1: Controles del Modulador SDR
+        # Tarjeta 1: Controles del Modulador SDR y condiciones de canal/red
         card_ctrl = self._crear_tarjeta(izq, " Paso 2 · Modulación y envío ", acento=COLOR_AM,
-                                        pady=4, title_size=9, inner_pad=(13, 8), hdr_pady=5)
+                                        pady=3, title_size=9, inner_pad=(12, 6), hdr_pady=4)
 
         f_modos = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_modos.pack(fill=tk.X, pady=(0, 4))
+        f_modos.pack(fill=tk.X, pady=(0, 3))
 
         tk.Radiobutton(f_modos, text="FM (Frecuencia)", variable=self.f5_modo, value="FM",
                        command=self._on_f5_modo_change, font=("Segoe UI", 8, "bold"),
@@ -1760,13 +1827,15 @@ class SDRModernApp(tk.Tk):
         tk.Radiobutton(f_modos, text="AM (Amplitud)", variable=self.f5_modo, value="AM",
                        command=self._on_f5_modo_change, font=("Segoe UI", 8, "bold"),
                        fg=COLOR_AM, bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE).pack(side=tk.LEFT)
-        chk_perd = tk.Checkbutton(f_modos, text="Pérdida #25 (PLC)",
-                                  variable=self.f5_sim_perdida, font=("Segoe UI", 8),
-                                  fg="#475569", bg=BG_CARD, selectcolor=BG_CARD, activebackground=BG_CARD, activeforeground=TEXT_WHITE)
-        chk_perd.pack(side=tk.RIGHT)
+        tk.Checkbutton(
+            f_modos, text="Máscara musical",
+            variable=self.f5_usar_mascara, font=("Segoe UI", 8, "bold"),
+            fg="#7C3AED", bg=BG_CARD, selectcolor=BG_CARD,
+            activebackground=BG_CARD, activeforeground="#7C3AED"
+        ).pack(side=tk.RIGHT)
 
         f_params = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_params.pack(fill=tk.X, pady=(2, 4))
+        f_params.pack(fill=tk.X, pady=(2, 3))
 
         tk.Label(f_params, text="Portadora fc (Hz):", font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD).pack(side=tk.LEFT)
         self.f5_fc_spin = ttk.Spinbox(f_params, from_=2000, to=18000, increment=500, textvariable=self.f5_fc, width=7)
@@ -1777,17 +1846,29 @@ class SDRModernApp(tk.Tk):
         self.f5_param_spin = ttk.Spinbox(f_params, from_=0.1, to=8000, increment=100, textvariable=self.f5_param, width=7)
         self.f5_param_spin.pack(side=tk.LEFT, padx=(4, 0))
 
-        f_mask = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_mask.pack(fill=tk.X, pady=(0, 4))
-        tk.Checkbutton(
-            f_mask, text="Máscara musical (esteganografía navideña)",
-            variable=self.f5_usar_mascara, font=("Segoe UI", 8, "bold"),
-            fg="#7C3AED", bg=BG_CARD, selectcolor=BG_CARD,
-            activebackground=BG_CARD, activeforeground="#7C3AED"
-        ).pack(side=tk.LEFT)
+        f_sim1 = tk.Frame(card_ctrl, bg=BG_CARD)
+        f_sim1.pack(fill=tk.X, pady=(0, 3))
+        tk.Label(f_sim1, text="Ruido RF:", font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD).pack(side=tk.LEFT)
+        ttk.Combobox(
+            f_sim1, textvariable=self.f5_ruido_modo, values=list(F5_RUIDO_OPCIONES.keys()),
+            state="readonly", width=13, font=("Segoe UI", 8)
+        ).pack(side=tk.LEFT, padx=(4, 8))
+        tk.Label(f_sim1, text="Pérdidas:", font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD).pack(side=tk.LEFT)
+        ttk.Combobox(
+            f_sim1, textvariable=self.f5_perdidas_modo, values=F5_PERDIDAS_OPCIONES,
+            state="readonly", width=12, font=("Segoe UI", 8)
+        ).pack(side=tk.LEFT, padx=(4, 0))
+
+        f_sim2 = tk.Frame(card_ctrl, bg=BG_CARD)
+        f_sim2.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(f_sim2, text="Condición red UDP:", font=("Segoe UI", 8), fg=TEXT_SEC, bg=BG_CARD).pack(side=tk.LEFT)
+        ttk.Combobox(
+            f_sim2, textvariable=self.f5_red_sim_modo, values=F5_RED_SIM_OPCIONES,
+            state="readonly", width=18, font=("Segoe UI", 8)
+        ).pack(side=tk.LEFT, padx=(6, 0))
 
         f_btns = tk.Frame(card_ctrl, bg=BG_CARD)
-        f_btns.pack(fill=tk.X, pady=(2, 0))
+        f_btns.pack(fill=tk.X, pady=(1, 0))
 
         self.btn_f5_iniciar = ttk.Button(f_btns, text="▶ Transmitir y demodular", style="Purple.TButton",
                                          command=self._iniciar_f5)
@@ -1799,16 +1880,16 @@ class SDRModernApp(tk.Tk):
 
         # Tarjeta 2 (fusionada con Resumen): Paso 3 · Registro y métricas
         card_feed = self._crear_tarjeta(izq, " Paso 3 · Registro y métricas ", acento="#4F46E5",
-                                        pady=4, title_size=9, inner_pad=(13, 8), hdr_pady=5)
+                                        pady=3, title_size=9, inner_pad=(12, 6), hdr_pady=4)
 
         self.f5_terminal = tk.Text(card_feed, height=3, bg=BG_TERMINAL, fg="#4F46E5",
                                    font=("Consolas", 8), bd=0, padx=6, pady=4, wrap=tk.NONE)
-        self.f5_terminal.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+        self.f5_terminal.pack(fill=tk.BOTH, expand=True, pady=(0, 4))
         self.f5_terminal.insert(tk.END, "[SDR-F5] Elige modo de red y pulsa el botón para iniciar...\n")
         self.f5_terminal.config(state=tk.DISABLED)
 
         self.f5_prog = ttk.Progressbar(card_feed, orient=tk.HORIZONTAL, mode="determinate")
-        self.f5_prog.pack(fill=tk.X, pady=(0, 6))
+        self.f5_prog.pack(fill=tk.X, pady=(0, 4))
 
         f_grid = tk.Frame(card_feed, bg=BG_CARD)
         f_grid.pack(fill=tk.X)
@@ -1949,7 +2030,7 @@ class SDRModernApp(tk.Tk):
             self.f5_param_spin.config(from_=0.1, to=1.0, increment=0.05)
         else:
             self.f5_fc.set(FC_FM_DEFAULT)
-            self.f5_param.set(KF_DEFAULT)
+            self.f5_param.set(KF)
             self.f5_param_lbl.config(text="kf (Hz):")
             self.f5_param_spin.config(from_=100, to=8000, increment=200)
         self._plot_f5_inicial()
@@ -1971,16 +2052,25 @@ class SDRModernApp(tk.Tk):
         modo = self.f5_modo.get().upper()
         fc = self.f5_fc.get()
         param = self.f5_param.get()
+        ruido_modo = self.f5_ruido_modo.get()
+        perdidas_modo = self.f5_perdidas_modo.get()
+        red_sim_modo = self.f5_red_sim_modo.get()
         usar_mascara = bool(self.f5_usar_mascara.get())
         etq_mask = " + Máscara" if usar_mascara else ""
         p_name = "ka" if modo == "AM" else "kf"
 
         if rol == "LOCAL":
-            self.f5_terminal.insert(tk.END, f"[F5-LOCAL] Iniciando bucle {modo}{etq_mask} | fc={fc:.0f} Hz | {p_name}={param}\n")
+            self.f5_terminal.insert(
+                tk.END,
+                f"[F5-LOCAL] {modo}{etq_mask} fc={fc:.0f} Hz {p_name}={param} | Ruido={ruido_modo} | Pérd={perdidas_modo} | Red={red_sim_modo}\n"
+            )
         elif rol == "EMISOR":
             ip_d = self.f5_ip_dest.get().strip()
             puerto = int(self.f5_puerto.get())
-            self.f5_terminal.insert(tk.END, f"[F5-EMISOR] Enviando {modo}{etq_mask} hacia {ip_d}:{puerto} | fc={fc:.0f} Hz\n")
+            self.f5_terminal.insert(
+                tk.END,
+                f"[F5-EMISOR] {modo}{etq_mask} -> {ip_d}:{puerto} | Ruido={ruido_modo} | Pérd={perdidas_modo} | Red={red_sim_modo}\n"
+            )
         else:
             puerto = int(self.f5_puerto.get())
             self.f5_terminal.insert(tk.END, f"[F5-RECEPTOR] Escuchando en 0.0.0.0:{puerto} (Tu IP: {self.ip_local})\n")
@@ -1999,7 +2089,9 @@ class SDRModernApp(tk.Tk):
             "modo": modo,
             "fc": float(fc),
             "param": float(param),
-            "sim_perdida": bool(self.f5_sim_perdida.get()),
+            "ruido_modo": ruido_modo,
+            "perdidas_modo": perdidas_modo,
+            "red_sim_modo": red_sim_modo,
             "usar_mascara": usar_mascara,
             "tam_bloque": int(self.f5_tam_bloque.get()),
             "puerto": int(self.f5_puerto.get()),
@@ -2046,7 +2138,12 @@ class SDRModernApp(tk.Tk):
             modo = cfg["modo"]
             fc = cfg["fc"]
             param = cfg["param"]
-            sim_perdida = cfg["sim_perdida"]
+            ruido_modo = cfg.get("ruido_modo", "Sin ruido")
+            perdidas_modo = cfg.get("perdidas_modo", "0 % (Ideal)")
+            red_sim_modo = cfg.get("red_sim_modo", "Estable")
+            ruido_code, snr_canal_cfg = F5_RUIDO_OPCIONES.get(ruido_modo, (0, None))
+            sim_jitter = red_sim_modo in ("Jitter Wi-Fi", "Jitter + Desorden")
+            sim_desorden = red_sim_modo in ("Desorden (Seq)", "Jitter + Desorden")
             usar_mascara = bool(cfg.get("usar_mascara", False))
             tam_bloque = cfg["tam_bloque"]
             puerto = cfg["puerto"]
@@ -2054,17 +2151,36 @@ class SDRModernApp(tk.Tk):
             bloques = [self.voz[i:i + tam_bloque] for i in range(0, len(self.voz), tam_bloque)]
             total_bloques = len(bloques)
 
+            seqs_perdidas = set()
+            if perdidas_modo == "Solo #25" and total_bloques >= 25:
+                seqs_perdidas.add(25)
+            elif perdidas_modo in ("5 % azar", "15 % azar"):
+                prob = 0.05 if perdidas_modo == "5 % azar" else 0.15
+                candidatos = [s for s in range(2, total_bloques + 1) if random.random() < prob]
+                if not candidatos and total_bloques > 5:
+                    candidatos = [random.randint(2, total_bloques)]
+                seqs_perdidas.update(candidatos)
+            elif perdidas_modo == "Ráfaga (10)":
+                if total_bloques > 12:
+                    peak_seq = max(5, min(total_bloques - 11, int(np.argmax(np.abs(self.voz))) // tam_bloque + 1))
+                    seqs_perdidas.update(range(peak_seq, peak_seq + 10))
+                elif total_bloques > 2:
+                    seqs_perdidas.update(range(2, min(total_bloques + 1, 12)))
+
             estado_fm = EstadoFM()
             offset_am_tx = 0
-            offset_am_rx = 0
 
             paquetes_modulados = []
             bloques_recibidos = {}
+            bloques_raw_rx = {}
             con_mask_rx = usar_mascara
+            snr_canal_rx = snr_canal_cfg
             bloque_f5 = tam_bloque
             jitter = 0.0
             prev_rx = 0.0
             prev_tx = 0.0
+            max_seq_visto = 0
+            reordenados = 0
 
             if rol in ("LOCAL", "RECEPTOR"):
                 sock_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -2081,6 +2197,36 @@ class SDRModernApp(tk.Tk):
             if rol in ("LOCAL", "EMISOR"):
                 sock_tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 ip_dest = "127.0.0.1" if rol == "LOCAL" else cfg["ip_dest"]
+                pendiente = None
+                m_code = (1 if modo == "FM" else 0) | (2 if usar_mascara else 0) | ((ruido_code & 0x03) << 2)
+
+                def _recibir_local_uno():
+                    nonlocal jitter, prev_rx, prev_tx, max_seq_visto, reordenados, con_mask_rx, snr_canal_rx
+                    data, _ = sock_rx.recvfrom(4096)
+                    t_rx = time.time()
+                    _, s_num, _, ts, mc_rx, _, _, pay_len = struct.unpack(HDR_FMT, data[:HDR_SIZE])
+                    if s_num < max_seq_visto:
+                        reordenados += 1
+                    max_seq_visto = max(max_seq_visto, s_num)
+                    _, con_mask_pkt, snr_pkt, m_rx_raw, m_rx = _decodificar_bloque_sdr5(
+                        data[HDR_SIZE:HDR_SIZE + pay_len], mc_rx, s_num, self.mascara, tam_bloque
+                    )
+                    con_mask_rx = con_mask_pkt
+                    if snr_pkt is not None:
+                        snr_canal_rx = snr_pkt
+                    retardo_ms = max(0.02, (t_rx - ts) * 1000.0)
+                    if prev_rx > 0 and ts > 0:
+                        d = abs((t_rx - prev_rx) - (ts - prev_tx))
+                        jitter += (d - jitter) / 16.0
+                    prev_rx = t_rx
+                    prev_tx = ts
+                    bloques_raw_rx[s_num] = m_rx_raw
+                    bloques_recibidos[s_num] = m_rx
+                    modo_lbl = f"{modo}+Mask" if con_mask_pkt else modo
+                    log_line = (s_num == 1) or (s_num % 25 == 0) or (s_num == total_bloques)
+                    self.cola_eventos.put(("F5_PAQUETE", (
+                        s_num, total_bloques, modo_lbl, retardo_ms, jitter * 1000.0, len(data), log_line
+                    )))
 
                 for idx, bloque in enumerate(bloques):
                     if self.f5_detener_flag:
@@ -2106,54 +2252,64 @@ class SDRModernApp(tk.Tk):
                     paquetes_modulados.append(bloque_tx)
                     payload = serializar_bloque(bloque_tx)
 
-                    # Prueba de descarte voluntario
-                    if sim_perdida and seq == 25:
-                        time.sleep(0.002)
+                    if seq in seqs_perdidas:
+                        if rol == "LOCAL":
+                            time.sleep(0.001)
+                        elif sim_jitter:
+                            time.sleep(0.002)
+                        else:
+                            time.sleep(0.010)
                         continue
 
-                    m_code = (1 if modo == "FM" else 0) | (2 if usar_mascara else 0)
+                    if sim_jitter:
+                        time.sleep(random.uniform(0.014, 0.032) if random.random() < 0.25 else 0.001)
+                    elif rol == "EMISOR":
+                        time.sleep(0.010)
+                    else:
+                        time.sleep(0.002)
+
                     datagrama = struct.pack(
                         HDR_FMT, b"SDR5", seq, total_bloques, t_tx, m_code, fc, param, len(payload)
                     ) + payload
-                    sock_tx.sendto(datagrama, (ip_dest, puerto))
+
+                    if sim_desorden and pendiente is None and (seq % 10 == 0) and (seq < total_bloques):
+                        pendiente = (datagrama, seq, len(datagrama))
+                        envios = []
+                    elif pendiente is not None:
+                        envios = [(datagrama, seq, len(datagrama)), pendiente]
+                        pendiente = None
+                    else:
+                        envios = [(datagrama, seq, len(datagrama))]
+
+                    for pkt_bytes, s_env, pkt_len in envios:
+                        sock_tx.sendto(pkt_bytes, (ip_dest, puerto))
+                        if rol != "LOCAL":
+                            modo_lbl = f"{modo}+Mask" if usar_mascara else modo
+                            log_line = (s_env == 1) or (s_env % 25 == 0) or (s_env == total_bloques)
+                            self.cola_eventos.put(("F5_PAQUETE", (
+                                s_env, total_bloques, modo_lbl, 0.0, 0.0, pkt_len, log_line
+                            )))
 
                     if rol == "LOCAL":
+                        for _ in range(len(envios)):
+                            try:
+                                _recibir_local_uno()
+                            except socket.timeout:
+                                pass
+
+                if pendiente is not None and not self.f5_detener_flag:
+                    pkt_bytes, s_env, pkt_len = pendiente
+                    sock_tx.sendto(pkt_bytes, (ip_dest, puerto))
+                    if rol == "LOCAL":
                         try:
-                            data, addr = sock_rx.recvfrom(4096)
-                            t_rx = time.time()
-                            mag, s_num, t_tot, ts, mc, f_c, p_val, pay_len = struct.unpack(HDR_FMT, data[:HDR_SIZE])
-                            m_rx_raw = deserializar_bloque(data[HDR_SIZE:HDR_SIZE + pay_len])
-                            con_mask_pkt = bool(mc & 2)
-                            con_mask_rx = con_mask_pkt
-                            if con_mask_pkt and self.mascara is not None:
-                                m_rx = retirar_mascara(m_rx_raw, self.mascara, n_seq=s_num - 1, bloque=tam_bloque)
-                            else:
-                                m_rx = m_rx_raw
-
-                            retardo_ms = max(0.02, (t_rx - ts) * 1000.0)
-                            if prev_rx > 0 and ts > 0:
-                                d = abs((t_rx - prev_rx) - (ts - prev_tx))
-                                jitter += (d - jitter) / 16.0
-                            prev_rx = t_rx
-                            prev_tx = ts
-
-                            bloques_recibidos[s_num] = m_rx
-                            modo_lbl = f"{modo}+Mask" if con_mask_pkt else modo
-                            log_line = (seq == 1) or (seq % 25 == 0) or (seq == total_bloques)
-                            self.cola_eventos.put(("F5_PAQUETE", (
-                                seq, total_bloques, modo_lbl, retardo_ms, jitter * 1000.0, len(data), log_line
-                            )))
+                            _recibir_local_uno()
                         except socket.timeout:
                             pass
-                        time.sleep(0.002)
                     else:
-                        # Modo EMISOR hacia otro PC
                         modo_lbl = f"{modo}+Mask" if usar_mascara else modo
-                        log_line = (seq == 1) or (seq % 25 == 0) or (seq == total_bloques)
                         self.cola_eventos.put(("F5_PAQUETE", (
-                            seq, total_bloques, modo_lbl, 0.0, 0.0, len(datagrama), log_line
+                            s_env, total_bloques, modo_lbl, 0.0, 0.0, pkt_len, True
                         )))
-                        time.sleep(0.010)
 
                 # Enviar marcador de fin en modo EMISOR
                 if rol == "EMISOR" and not self.f5_detener_flag:
@@ -2171,6 +2327,7 @@ class SDRModernApp(tk.Tk):
                 total_esp_rx = total_bloques
                 modo_rx = modo
                 con_mask_rx = False
+                snr_canal_rx = None
                 fc_rx = fc
                 param_rx = param
 
@@ -2187,12 +2344,17 @@ class SDRModernApp(tk.Tk):
                             break
 
                         t_rx = time.time()
-                        m_rx_raw = deserializar_bloque(data[HDR_SIZE:HDR_SIZE + pay_len])
-                        modo_rx = "FM" if (mc & 1) else "AM"
-                        con_mask_pkt = bool(mc & 2)
-                        con_mask_rx = con_mask_pkt
+                        if s_num < max_seq_visto:
+                            reordenados += 1
+                        max_seq_visto = max(max_seq_visto, s_num)
                         if s_num == 1:
-                            bloque_f5 = len(m_rx_raw)
+                            bloque_f5 = max(1, pay_len // 2)
+                        modo_rx, con_mask_pkt, snr_pkt, m_rx_raw, m_rx = _decodificar_bloque_sdr5(
+                            data[HDR_SIZE:HDR_SIZE + pay_len], mc, s_num, self.mascara, bloque_f5
+                        )
+                        con_mask_rx = con_mask_pkt
+                        if snr_pkt is not None:
+                            snr_canal_rx = snr_pkt
                         fc_rx = f_c
                         param_rx = p_val
                         total_esp_rx = t_tot
@@ -2211,12 +2373,7 @@ class SDRModernApp(tk.Tk):
                         prev_rx = t_rx
                         prev_tx = ts
 
-                        paquetes_modulados.append(m_rx_raw)
-                        if con_mask_pkt and self.mascara is not None:
-                            m_rx = retirar_mascara(m_rx_raw, self.mascara, n_seq=s_num - 1, bloque=bloque_f5)
-                        else:
-                            m_rx = m_rx_raw
-
+                        bloques_raw_rx[s_num] = m_rx_raw
                         bloques_recibidos[s_num] = m_rx
                         n_rx = len(bloques_recibidos)
                         log_line = (n_rx == 1) or (n_rx % 25 == 0) or (s_num == total_esp_rx)
@@ -2251,7 +2408,10 @@ class SDRModernApp(tk.Tk):
                     señal_mod_partes.append(b_rx)
 
                 señal_modulada_rx = np.concatenate(señal_mod_partes)
-                señal_modulada = np.concatenate(paquetes_modulados)
+                if bloques_raw_rx:
+                    señal_modulada = np.concatenate([bloques_raw_rx[s] for s in sorted(bloques_raw_rx.keys())])
+                else:
+                    señal_modulada = np.concatenate(paquetes_modulados)
 
                 # Demodulación continua del flujo reensamblado (evita clics y siseos en bordes de bloque)
                 if modo == "AM":
@@ -2259,7 +2419,7 @@ class SDRModernApp(tk.Tk):
                         señal_modulada_rx, fc=fc, ka=param, fs=FS, sample_offset=0
                     )
                 else:
-                    audio_recuperado = demodular_fm_bloque(
+                    audio_recuperado = _demodular_f5_fm(
                         señal_modulada_rx, fc=fc, kf=param, fs=FS
                     )
 
@@ -2268,6 +2428,8 @@ class SDRModernApp(tk.Tk):
                 metricas = {
                     "modo": modo,
                     "con_mascara": con_mask_rx,
+                    "snr_canal_db": snr_canal_rx,
+                    "reordenados": reordenados,
                     "esperados": total_esp,
                     "recibidos": len(bloques_recibidos),
                     "perdidos": total_esp - len(bloques_recibidos),
@@ -2310,6 +2472,8 @@ class SDRModernApp(tk.Tk):
 
     def _finalizar_f5(self, señal_modulada, audio_recuperado, metricas):
         con_mask = bool(metricas.get("con_mascara", False))
+        snr_canal_db = metricas.get("snr_canal_db", None)
+        reordenados = int(metricas.get("reordenados", 0))
         self.f5_ultimo_con_mascara = con_mask
         self.f5_en_curso = False
         self.btn_f5_iniciar.config(state=tk.NORMAL)
@@ -2332,11 +2496,22 @@ class SDRModernApp(tk.Tk):
             text=f"{perd} ({perd/metricas['esperados']*100:.1f}%)" if perd > 0 else "0.0%",
             fg="#475569" if perd > 0 else COLOR_REC
         )
+        self.lbl_f5_kpi_jit.config(text=f"{metricas['jitter_ms']:.2f} ms")
         self.lbl_f5_kpi_snr.config(text=f"{snr_db:+.1f} dB", fg=COLOR_REC if snr_db > 5 else "#475569")
 
-        etq_ok = " (con máscara musical)" if con_mask else ""
+        detalles = []
+        if con_mask:
+            detalles.append("Máscara")
+        if snr_canal_db is not None:
+            detalles.append(f"Ruido {snr_canal_db:.0f} dB")
+        if reordenados > 0:
+            detalles.append(f"Reordenados: {reordenados}")
+        etq_ok = f" ({', '.join(detalles)})" if detalles else ""
         self.f5_terminal.config(state=tk.NORMAL)
-        self.f5_terminal.insert(tk.END, f"[F5-ÉXITO] Completado{etq_ok} ({metricas['recibidos']}/{metricas['esperados']} bloques). SNR: {snr_db:+.1f} dB\n")
+        self.f5_terminal.insert(
+            tk.END,
+            f"[F5-ÉXITO] {metricas['recibidos']}/{metricas['esperados']} bloq{etq_ok} | Jit:{metricas['jitter_ms']:.2f}ms | SNR:{snr_db:+.1f} dB\n"
+        )
         self.f5_terminal.see(tk.END)
         self.f5_terminal.config(state=tk.DISABLED)
 
@@ -2371,7 +2546,11 @@ class SDRModernApp(tk.Tk):
         mags_m = 20 * np.log10(np.abs(np.fft.rfft(señal_modulada)) / N_m + 1e-12)
         freqs_m = np.fft.rfftfreq(N_m, 1 / FS) / 1000
         lbl_m = f"Señal {modo} + Máscara en Red" if con_mask else f"Señal {modo} en Red"
-        tit_m = f"2. Espectro {modo} + Máscara en tránsito por UDP (0–4 kHz + portadora)" if con_mask else f"2. Espectro {modo} en tránsito por UDP"
+        suf_ruido = f" | Ruido {snr_canal_db:.0f} dB" if snr_canal_db is not None else ""
+        if con_mask:
+            tit_m = f"2. Espectro {modo} + Máscara en tránsito por UDP (0–4 kHz + portadora{suf_ruido})"
+        else:
+            tit_m = f"2. Espectro {modo} en tránsito por UDP{suf_ruido}"
         ax2.plot(freqs_m, mags_m, color="#7C3AED" if con_mask else col, lw=0.9, label=lbl_m)
         ax2.set_title(tit_m, fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
         ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
