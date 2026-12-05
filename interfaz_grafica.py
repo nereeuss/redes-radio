@@ -160,6 +160,31 @@ def _decodificar_bloque_sdr5(payload_bytes: bytes, mc: int, s_num: int,
         m_rx = m_rx_raw
     return modo_pkt, con_mask_pkt, snr_pkt, prot_activa, m_rx_raw, m_rx
 
+
+def _envolver_onda_completa(sig: np.ndarray, fs: int = FS, max_bins: int = 2500):
+    """Genera (t_s, y) preservando picos min/max por bloque para dibujar todo el audio rápido y sin pérdida visual."""
+    n = len(sig)
+    if n == 0:
+        return np.array([], dtype=np.float32), np.array([], dtype=np.float32)
+    if n <= max_bins * 2:
+        return (np.arange(n, dtype=np.float32) / fs), sig
+    step = n // max_bins
+    usable = max_bins * step
+    bloques = sig[:usable].reshape(max_bins, step)
+    ymin = bloques.min(axis=1)
+    ymax = bloques.max(axis=1)
+    t_bins = (np.arange(max_bins, dtype=np.float32) * step + step * 0.5) / fs
+    t_env = np.repeat(t_bins, 2)
+    y_env = np.empty(max_bins * 2, dtype=np.float32)
+    y_env[0::2] = ymin
+    y_env[1::2] = ymax
+    if usable < n:
+        tail = sig[usable:]
+        t_tail = np.float32((usable + len(tail) * 0.5) / fs)
+        t_env = np.concatenate([t_env, np.array([t_tail, t_tail], dtype=np.float32)])
+        y_env = np.concatenate([y_env, np.array([float(tail.min()), float(tail.max())], dtype=np.float32)])
+    return t_env, y_env
+
 # Paleta Tema Claro Suave (Notion / Apple / Stripe)
 BG_DARK = "#F8FAFC"       # Gris Perla suave (fondo general)
 BG_CARD = "#FFFFFF"       # Blanco Puro (tarjetas y gráficas)
@@ -286,8 +311,8 @@ class SDRModernApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("SDR Voice Radio — Laboratorio Visual de Telecomunicaciones")
-        self.geometry("1280x820")
-        self.minsize(1080, 720)
+        self.geometry("1280x760")
+        self.minsize(1080, 620)
         self.configure(bg=BG_DARK)
 
         # Cargar señales base
@@ -329,10 +354,12 @@ class SDRModernApp(tk.Tk):
         self.f5_red_sim_modo = tk.StringVar(value="Estable")
         self.f5_usar_mascara = tk.BooleanVar(value=False)
         self.f5_usar_proteccion = tk.BooleanVar(value=True)
+        self.f5_vista_onda = tk.StringVar(value="Audio completo")
         self.f5_ultimo_con_mascara = False
         self.f5_tam_bloque = tk.IntVar(value=512)
         self.f5_audio_modulado = None
         self.f5_audio_recuperado = None
+        self.f5_ultimas_metricas = None
         self.f5_en_curso = False
         self.f5_detener_flag = False
         self.f5_hist_seqs = []
@@ -1934,12 +1961,14 @@ class SDRModernApp(tk.Tk):
 
         self._on_f5_red_change()
 
-        # Panel Derecho: Barra fija inferior Paso 4 + Canvas Matplotlib (2 subplots)
-        der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=8)
+        # Panel Derecho: Selector de vista, Barra fija inferior Paso 4 + Canvas Matplotlib (2 subplots)
+        der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=6)
         paned.add(der, minsize=500)
+        self.f5_panel_der = der
 
-        bar_f5_audio = tk.Frame(der, bg=BG_CARD, highlightbackground=BORDER_CARD, highlightthickness=1, padx=14, pady=9)
-        bar_f5_audio.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        bar_f5_audio = tk.Frame(der, bg=BG_CARD, highlightbackground=BORDER_CARD, highlightthickness=1, padx=12, pady=6)
+        bar_f5_audio.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        self.bar_f5_audio = bar_f5_audio
 
         tk.Label(bar_f5_audio, text="Paso 4 · Escuchar resultado:", font=("Segoe UI", 9, "bold"),
                  fg=TEXT_WHITE, bg=BG_CARD).pack(side=tk.LEFT, padx=(0, 10))
@@ -1959,7 +1988,19 @@ class SDRModernApp(tk.Tk):
                                           command=self._reproducir_f5_rec, state=tk.DISABLED)
         self.btn_f5_play_rec.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
 
-        self.fig_f5 = Figure(figsize=(6.8, 4.2), dpi=105, facecolor=BG_CARD)
+        f_vista_f5 = tk.Frame(der, bg=BG_DARK)
+        f_vista_f5.pack(side=tk.TOP, fill=tk.X, pady=(0, 4))
+        tk.Label(f_vista_f5, text="Vista onda (Gráfica 1):", font=("Segoe UI", 8, "bold"),
+                 fg=TEXT_SEC, bg=BG_DARK).pack(side=tk.LEFT, padx=(2, 8))
+        for txt_v, val_v in [("Audio completo", "Audio completo"), ("Zoom 40 ms", "Zoom 40 ms")]:
+            tk.Radiobutton(
+                f_vista_f5, text=txt_v, variable=self.f5_vista_onda, value=val_v,
+                command=self._on_f5_vista_change, font=("Segoe UI", 8, "bold"),
+                fg=TEXT_WHITE, bg=BG_DARK, selectcolor=BG_CARD,
+                activebackground=BG_DARK, activeforeground=ACCENT
+            ).pack(side=tk.LEFT, padx=(0, 8))
+
+        self.fig_f5 = Figure(figsize=(6.8, 3.0), dpi=105, facecolor=BG_CARD)
         self.canvas_f5 = FigureCanvasTkAgg(self.fig_f5, master=der)
         self.canvas_f5.get_tk_widget().configure(highlightthickness=0, bd=0)
         self.canvas_f5.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -1992,6 +2033,12 @@ class SDRModernApp(tk.Tk):
                      font=("Segoe UI", 7), fg=TEXT_MUTED, bg=BG_DARK).pack(anchor="w")
             self.btn_f5_iniciar.config(text="● Escuchar en red")
 
+    def _on_f5_vista_change(self):
+        if self.f5_ultimas_metricas is not None and self.f5_audio_recuperado is not None:
+            self._dibujar_graficas_f5()
+        elif not self.f5_en_curso:
+            self._plot_f5_inicial()
+
     def _plot_f5_inicial(self):
         self.fig_f5.clf()
         self.ax_f5_tiempo = self.fig_f5.add_subplot(2, 1, 1)
@@ -2004,16 +2051,26 @@ class SDRModernApp(tk.Tk):
                 spine.set_color("#E2E8F0")
             ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        # Subplot 1: Ventana con voz activa (no silencio inicial)
-        i0, i1 = self._get_f5_voiced_slice()
-        t_ms = (np.arange(i0, i1) / FS) * 1000
-        self.ax_f5_tiempo.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.85, lw=1.3, label="Voz Original")
-        self.ax_f5_tiempo.set_title("1. Forma de Onda: Voz Original vs Recuperada (40 ms activos)",
-                                    fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
-        self.ax_f5_tiempo.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
+        # Subplot 1: Onda completa o ventana de 40 ms con voz activa
+        if self.f5_vista_onda.get() == "Audio completo":
+            t_s, y_v = _envolver_onda_completa(self.voz, FS)
+            self.ax_f5_tiempo.plot(t_s, y_v, color=COLOR_VOZ, alpha=0.80, lw=0.95, label="Voz Original")
+            self.ax_f5_tiempo.set_title("1. Forma de Onda (Audio completo): Voz Original vs Recuperada",
+                                        fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
+            self.ax_f5_tiempo.set_xlabel("Tiempo (s)", color=TEXT_MUTED, fontsize=8)
+            self.ax_f5_tiempo.set_xlim(0, len(self.voz) / FS)
+        else:
+            i0, i1 = self._get_f5_voiced_slice()
+            t_ms = (np.arange(i0, i1) / FS) * 1000
+            self.ax_f5_tiempo.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.85, lw=1.3, label="Voz Original")
+            self.ax_f5_tiempo.set_title("1. Forma de Onda (Zoom 40 ms): Voz Original vs Recuperada",
+                                        fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
+            self.ax_f5_tiempo.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
+
         self.ax_f5_tiempo.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_tiempo.set_ylim(-1.15, 1.15)
-        self.ax_f5_tiempo.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+        self.ax_f5_tiempo.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD,
+                                 labelcolor=TEXT_WHITE, fontsize=7.5, framealpha=0.92)
 
         # Subplot 2: Telemetría de Red UDP por paquete (Seq)
         max_seq_est = max(10, len(self.voz) // max(1, int(self.f5_tam_bloque.get())))
@@ -2021,7 +2078,7 @@ class SDRModernApp(tk.Tk):
                                                     marker=".", markersize=2.5, label="Retardo (ms)")
         self.line_f5_jitter, = self.ax_f5_red.plot([], [], color=ACCENT, lw=1.6, label="Jitter RFC 3550 (ms)")
         self.txt_f5_red_hint = self.ax_f5_red.text(
-            0.5, 0.5, "Pulsa el botón para ver en vivo el retardo, jitter, pérdidas y reordenados por Seq",
+            0.5, 0.5, "Pulsa el botón para medir retardo, jitter, pérdidas y reordenados por paquete (Seq)",
             transform=self.ax_f5_red.transAxes, color=TEXT_MUTED, fontsize=8, ha="center", va="center"
         )
         self.ax_f5_red.set_title("2. Telemetría de Red UDP — Retardo y Jitter RFC 3550 por paquete (Seq)",
@@ -2030,9 +2087,10 @@ class SDRModernApp(tk.Tk):
         self.ax_f5_red.set_ylabel("Milisegundos (ms)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_red.set_xlim(1, max_seq_est)
         self.ax_f5_red.set_ylim(0, 10)
-        self.ax_f5_red.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+        self.ax_f5_red.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD,
+                              labelcolor=TEXT_WHITE, fontsize=7.5, framealpha=0.92)
 
-        self.fig_f5.tight_layout(pad=1.4, h_pad=2.0)
+        self.fig_f5.tight_layout(pad=1.1, h_pad=1.6)
         self.canvas_f5.draw()
 
     def _on_f5_modo_change(self):
@@ -2096,6 +2154,7 @@ class SDRModernApp(tk.Tk):
         self.f5_hist_seqs.clear()
         self.f5_hist_latencia.clear()
         self.f5_hist_jitter.clear()
+        self.f5_ultimas_metricas = None
         self.f5_prog["value"] = 0
 
         self._plot_f5_inicial()
@@ -2289,7 +2348,6 @@ class SDRModernApp(tk.Tk):
                         break
 
                     seq = idx + 1
-                    t_tx = time.time()
 
                     if modo == "AM":
                         bloque_mod, offset_am_tx = modular_am_bloque(
@@ -2318,11 +2376,14 @@ class SDRModernApp(tk.Tk):
                         continue
 
                     if sim_jitter:
+                        t_tx = time.time()
                         time.sleep(random.uniform(0.014, 0.032) if random.random() < 0.25 else 0.001)
-                    elif rol == "EMISOR":
-                        time.sleep(0.010)
                     else:
-                        time.sleep(0.002)
+                        if rol == "EMISOR":
+                            time.sleep(0.010)
+                        else:
+                            time.sleep(0.002)
+                        t_tx = time.time()
 
                     datagrama = struct.pack(
                         HDR_FMT, b"SDR5", seq, total_bloques, t_tx, m_code, fc, param, len(payload)
@@ -2438,7 +2499,8 @@ class SDRModernApp(tk.Tk):
 
             if bloques_recibidos:
                 seq_min = min(bloques_recibidos.keys())
-                seq_max = max(bloques_recibidos.keys())
+                total_hdr = total_bloques if rol in ("LOCAL", "EMISOR") else total_esp_rx
+                seq_max = max(max(bloques_recibidos.keys()), total_hdr)
                 total_esp = seq_max - seq_min + 1
                 if prot_activa_rx:
                     señal_mod_partes = []
@@ -2512,6 +2574,10 @@ class SDRModernApp(tk.Tk):
         pct = min(100.0, (num_pkt / max(1, total_pkts)) * 100)
         self.f5_prog["value"] = pct
 
+        self.f5_hist_seqs.append(num_pkt)
+        self.f5_hist_latencia.append(retardo_ms)
+        self.f5_hist_jitter.append(jitter_ms)
+
         if log_line:
             msg = f"[{modo}] #{num_pkt:03d}/{total_pkts} | {tam_bytes}B | Ret:{retardo_ms:.2f}ms | Jit:{jitter_ms:.2f}ms\n"
             self.f5_terminal.config(state=tk.NORMAL)
@@ -2519,28 +2585,10 @@ class SDRModernApp(tk.Tk):
             self.f5_terminal.see(tk.END)
             self.f5_terminal.config(state=tk.DISABLED)
 
-        self.lbl_f5_kpi_modo.config(text=modo, fg=COLOR_FM if modo.startswith("FM") else COLOR_AM)
-        self.lbl_f5_kpi_pkts.config(text=f"{num_pkt}/{total_pkts}")
-        self.lbl_f5_kpi_perd.config(text="0.0%", fg=COLOR_REC)
-        self.lbl_f5_kpi_jit.config(text=f"{jitter_ms:.2f} ms")
-
-        self.f5_hist_seqs.append(num_pkt)
-        self.f5_hist_latencia.append(retardo_ms)
-        self.f5_hist_jitter.append(jitter_ms)
-
-        if log_line and hasattr(self, "line_f5_retardo") and hasattr(self, "ax_f5_red"):
-            if hasattr(self, "txt_f5_red_hint"):
-                self.txt_f5_red_hint.set_visible(False)
-            idx_ord = np.argsort(self.f5_hist_seqs)
-            xs = np.asarray(self.f5_hist_seqs)[idx_ord]
-            ys_ret = np.asarray(self.f5_hist_latencia)[idx_ord]
-            ys_jit = np.asarray(self.f5_hist_jitter)[idx_ord]
-            self.line_f5_retardo.set_data(xs, ys_ret)
-            self.line_f5_jitter.set_data(xs, ys_jit)
-            self.ax_f5_red.set_xlim(1, max(10, total_pkts, int(xs[-1])))
-            y_max = max(5.0, max(float(np.max(ys_ret)), float(np.max(ys_jit))) * 1.3)
-            self.ax_f5_red.set_ylim(0, y_max)
-            self.canvas_f5.draw_idle()
+            self.lbl_f5_kpi_modo.config(text=modo, fg=COLOR_FM if modo.startswith("FM") else COLOR_AM)
+            self.lbl_f5_kpi_pkts.config(text=f"{len(self.f5_hist_seqs)}/{total_pkts}")
+            self.lbl_f5_kpi_perd.config(text="0.0%", fg=COLOR_REC)
+            self.lbl_f5_kpi_jit.config(text=f"{jitter_ms:.2f} ms")
 
     def _finalizar_f5(self, señal_modulada, audio_recuperado, metricas):
         con_mask = bool(metricas.get("con_mascara", False))
@@ -2564,6 +2612,7 @@ class SDRModernApp(tk.Tk):
         perd = metricas["perdidos"]
         snr_db = metricas["snr_db"]
 
+        self.lbl_f5_kpi_pkts.config(text=f"{metricas['recibidos']}/{metricas['esperados']}")
         self.lbl_f5_kpi_perd.config(
             text=f"{perd} ({perd/metricas['esperados']*100:.1f}%)" if perd > 0 else "0.0%",
             fg="#475569" if perd > 0 else COLOR_REC
@@ -2589,6 +2638,22 @@ class SDRModernApp(tk.Tk):
         self.f5_terminal.see(tk.END)
         self.f5_terminal.config(state=tk.DISABLED)
 
+        self.f5_ultimas_metricas = metricas
+        self._dibujar_graficas_f5()
+
+    def _dibujar_graficas_f5(self):
+        if self.f5_ultimas_metricas is None or self.f5_audio_recuperado is None:
+            return
+        metricas = self.f5_ultimas_metricas
+        audio_recuperado = self.f5_audio_recuperado
+        con_mask = bool(metricas.get("con_mascara", False))
+        snr_canal_db = metricas.get("snr_canal_db", None)
+        reordenados = int(metricas.get("reordenados", 0))
+        prot_on = bool(metricas.get("proteccion", True))
+        modo = metricas.get("modo", self.f5_modo.get().upper())
+        perd = metricas["perdidos"]
+        snr_db = metricas["snr_db"]
+
         # Actualizar gráficas (Opción A: Voz recuperada + Telemetría de red UDP por Seq)
         self.fig_f5.clf()
         ax1 = self.fig_f5.add_subplot(2, 1, 1)
@@ -2601,14 +2666,6 @@ class SDRModernApp(tk.Tk):
                 spine.set_color("#E2E8F0")
             ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
-        # 1. Comparativa temporal en ventana con voz activa
-        i0, i1 = self._get_f5_voiced_slice()
-        i1 = min(i1, len(audio_recuperado))
-        i0 = min(i0, max(0, i1 - 1))
-        t_ms = (np.arange(i0, i1) / FS) * 1000
-        ax1.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.50, lw=1.7, label="Voz Original")
-        ax1.plot(t_ms, audio_recuperado[i0:i1], color=COLOR_REC if prot_on else COLOR_ALERT, lw=1.15,
-                 label=f"Voz {modo} Recuperada (SNR {snr_db:+.1f} dB)")
         etq_canal = []
         if con_mask:
             etq_canal.append("Máscara")
@@ -2617,12 +2674,38 @@ class SDRModernApp(tk.Tk):
         if not prot_on:
             etq_canal.append("Sin Seq/PLC")
         suf_sig = f" ({' + '.join(etq_canal)})" if etq_canal else ""
-        ax1.set_title(f"1. Forma de Onda: Voz Original vs {modo} Recuperada{suf_sig}",
-                      fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
-        ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
+        lbl_rec = f"Voz {modo} Recuperada (SNR {snr_db:+.1f} dB)"
+
+        # 1. Comparativa temporal (Audio completo o Zoom 40 ms)
+        if self.f5_vista_onda.get() == "Audio completo":
+            t_orig_s, y_orig_s = _envolver_onda_completa(self.voz, FS)
+            t_rec_s, y_rec_s = _envolver_onda_completa(audio_recuperado, FS)
+            ax1.plot(t_orig_s, y_orig_s, color=COLOR_VOZ, alpha=0.50, lw=1.0, label="Voz Original")
+            ax1.plot(t_rec_s, y_rec_s, color=COLOR_REC if prot_on else COLOR_ALERT,
+                     alpha=0.82, lw=0.85, label=lbl_rec)
+            ax1.set_xlim(0, max(len(self.voz), len(audio_recuperado)) / FS)
+            ax1.set_title(f"1. Forma de Onda (Audio completo): Original vs {modo} Recuperada{suf_sig}",
+                          fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
+            ax1.set_xlabel("Tiempo (s)", color=TEXT_MUTED, fontsize=8)
+        else:
+            i0, i1 = self._get_f5_voiced_slice()
+            t_ms = (np.arange(i0, i1) / FS) * 1000
+            ax1.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.50, lw=1.7, label="Voz Original")
+            i1_rec = min(i1, len(audio_recuperado))
+            if i1_rec > i0:
+                t_rec_ms = (np.arange(i0, i1_rec) / FS) * 1000
+                ax1.plot(t_rec_ms, audio_recuperado[i0:i1_rec],
+                         color=COLOR_REC if prot_on else COLOR_ALERT, lw=1.15, label=lbl_rec)
+            else:
+                ax1.plot([], [], color=COLOR_REC if prot_on else COLOR_ALERT, lw=1.15, label=lbl_rec)
+            ax1.set_title(f"1. Forma de Onda (Zoom 40 ms): Original vs {modo} Recuperada{suf_sig}",
+                          fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
+            ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
+
         ax1.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylim(-1.15, 1.15)
-        ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+        ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD,
+                   labelcolor=TEXT_WHITE, fontsize=7.5, framealpha=0.92)
 
         # 2. Telemetría de Red UDP por Seq (Retardo, Jitter, Pérdidas y Reordenados)
         tele_seqs = metricas.get("tele_seqs", [])
@@ -2644,14 +2727,14 @@ class SDRModernApp(tk.Tk):
         else:
             max_val = 1.0
 
-        y_top = max(5.0, max_val * 1.32)
+        y_top = max(5.0, max_val * 1.48)
         ax2.set_xlim(seq_min, max(seq_max, seq_min + 1))
         ax2.set_ylim(0, y_top)
 
         if seqs_perdidos:
             lbl_perd = f"Perdidos / PLC ({len(seqs_perdidos)})" if prot_on else f"Perdidos sin PLC ({len(seqs_perdidos)})"
-            ax2.vlines(seqs_perdidos, 0, y_top * 0.90, colors=COLOR_ALERT, alpha=0.35, lw=1.4)
-            ax2.scatter(seqs_perdidos, [y_top * 0.90] * len(seqs_perdidos), color=COLOR_ALERT,
+            ax2.vlines(seqs_perdidos, 0, y_top * 0.72, colors=COLOR_ALERT, alpha=0.35, lw=1.4)
+            ax2.scatter(seqs_perdidos, [y_top * 0.72] * len(seqs_perdidos), color=COLOR_ALERT,
                         marker="x", s=28, linewidths=1.4, zorder=5, label=lbl_perd)
 
         if seqs_reordenados:
@@ -2667,9 +2750,10 @@ class SDRModernApp(tk.Tk):
         )
         ax2.set_xlabel("Número de Secuencia del Paquete (Seq)", color=TEXT_MUTED, fontsize=8)
         ax2.set_ylabel("Milisegundos (ms)", color=TEXT_MUTED, fontsize=8)
-        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD,
+                   labelcolor=TEXT_WHITE, fontsize=7.5, framealpha=0.92)
 
-        self.fig_f5.tight_layout(pad=1.4, h_pad=2.0)
+        self.fig_f5.tight_layout(pad=1.1, h_pad=1.6)
         self.canvas_f5.draw()
 
     def _cancelar_f5(self):
@@ -2746,6 +2830,7 @@ class SDRModernApp(tk.Tk):
         self._preparar_estego()
         if hasattr(self, "fig_red"):
             self._estego_graficar_suma()
+        self.f5_ultimas_metricas = None
         self._plot_f5_inicial()
 
     def _on_voz_error(self, err):
