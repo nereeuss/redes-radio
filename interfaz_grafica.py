@@ -1911,7 +1911,7 @@ class SDRModernApp(tk.Tk):
 
         self._on_f5_red_change()
 
-        # Panel Derecho: Barra fija inferior Paso 4 + Canvas Matplotlib (3 subplots)
+        # Panel Derecho: Barra fija inferior Paso 4 + Canvas Matplotlib (2 subplots)
         der = tk.Frame(paned, bg=BG_DARK, padx=10, pady=8)
         paned.add(der, minsize=500)
 
@@ -1936,7 +1936,7 @@ class SDRModernApp(tk.Tk):
                                           command=self._reproducir_f5_rec, state=tk.DISABLED)
         self.btn_f5_play_rec.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
 
-        self.fig_f5 = Figure(figsize=(6.5, 3.8), dpi=105, facecolor=BG_CARD)
+        self.fig_f5 = Figure(figsize=(6.8, 4.2), dpi=105, facecolor=BG_CARD)
         self.canvas_f5 = FigureCanvasTkAgg(self.fig_f5, master=der)
         self.canvas_f5.get_tk_widget().configure(highlightthickness=0, bd=0)
         self.canvas_f5.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -1971,54 +1971,45 @@ class SDRModernApp(tk.Tk):
 
     def _plot_f5_inicial(self):
         self.fig_f5.clf()
-        self.ax_f5_tiempo = self.fig_f5.add_subplot(3, 1, 1)
-        self.ax_f5_espectro_mod = self.fig_f5.add_subplot(3, 1, 2)
-        self.ax_f5_espectro_rec = self.fig_f5.add_subplot(3, 1, 3)
+        self.ax_f5_tiempo = self.fig_f5.add_subplot(2, 1, 1)
+        self.ax_f5_red = self.fig_f5.add_subplot(2, 1, 2)
 
-        for ax in (self.ax_f5_tiempo, self.ax_f5_espectro_mod, self.ax_f5_espectro_rec):
+        for ax in (self.ax_f5_tiempo, self.ax_f5_red):
             self._estilizar_eje(ax)
             ax.tick_params(colors=TEXT_MUTED, labelsize=8)
             for spine in ax.spines.values():
                 spine.set_color("#E2E8F0")
-
-        modo = self.f5_modo.get().upper()
-        fc = self.f5_fc.get()
+            ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
         # Subplot 1: Ventana con voz activa (no silencio inicial)
         i0, i1 = self._get_f5_voiced_slice()
         t_ms = (np.arange(i0, i1) / FS) * 1000
-        self.ax_f5_tiempo.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.85, lw=1.2, label="Voz Original")
-        self.ax_f5_tiempo.set_title("1. Forma de onda: Original vs Recuperada",
-                                    fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
+        self.ax_f5_tiempo.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.85, lw=1.3, label="Voz Original")
+        self.ax_f5_tiempo.set_title("1. Forma de Onda: Voz Original vs Recuperada (40 ms activos)",
+                                    fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
         self.ax_f5_tiempo.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_tiempo.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         self.ax_f5_tiempo.set_ylim(-1.15, 1.15)
-        self.ax_f5_tiempo.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-        self.ax_f5_tiempo.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
+        self.ax_f5_tiempo.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
 
-        # Subplot 2: Espectro modulado
-        self.ax_f5_espectro_mod.set_title(f"2. Espectro {modo} en red (fc = {fc/1000:.1f} kHz)",
-                                          fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
-        self.ax_f5_espectro_mod.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
-        self.ax_f5_espectro_mod.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
-        self.ax_f5_espectro_mod.set_xlim(0, 24)
-        self.ax_f5_espectro_mod.set_ylim(-100, 0)
-        self.ax_f5_espectro_mod.text(12, -50, "Pulsa el botón para transmitir y ver el espectro modulado en la red",
-                                     color=TEXT_MUTED, fontsize=8, ha="center", va="center")
-        self.ax_f5_espectro_mod.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
+        # Subplot 2: Telemetría de Red UDP por paquete (Seq)
+        max_seq_est = max(10, len(self.voz) // max(1, int(self.f5_tam_bloque.get())))
+        self.line_f5_retardo, = self.ax_f5_red.plot([], [], color="#64748B", lw=0.8, alpha=0.6,
+                                                    marker=".", markersize=2.5, label="Retardo (ms)")
+        self.line_f5_jitter, = self.ax_f5_red.plot([], [], color=ACCENT, lw=1.6, label="Jitter RFC 3550 (ms)")
+        self.txt_f5_red_hint = self.ax_f5_red.text(
+            0.5, 0.5, "Pulsa el botón para ver en vivo el retardo, jitter, pérdidas y reordenados por Seq",
+            transform=self.ax_f5_red.transAxes, color=TEXT_MUTED, fontsize=8, ha="center", va="center"
+        )
+        self.ax_f5_red.set_title("2. Telemetría de Red UDP — Retardo y Jitter RFC 3550 por paquete (Seq)",
+                                 fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
+        self.ax_f5_red.set_xlabel("Número de Secuencia del Paquete (Seq)", color=TEXT_MUTED, fontsize=8)
+        self.ax_f5_red.set_ylabel("Milisegundos (ms)", color=TEXT_MUTED, fontsize=8)
+        self.ax_f5_red.set_xlim(1, max_seq_est)
+        self.ax_f5_red.set_ylim(0, 10)
+        self.ax_f5_red.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
 
-        # Subplot 3: Espectro recuperado
-        self.ax_f5_espectro_rec.set_title("3. Espectro de voz recuperada (0 - 8 kHz)",
-                                          fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
-        self.ax_f5_espectro_rec.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
-        self.ax_f5_espectro_rec.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
-        self.ax_f5_espectro_rec.set_xlim(0, 8)
-        self.ax_f5_espectro_rec.set_ylim(-100, 0)
-        self.ax_f5_espectro_rec.text(4, -50, "Aquí aparecerá la voz limpia extraída tras demodular",
-                                     color=TEXT_MUTED, fontsize=8, ha="center", va="center")
-        self.ax_f5_espectro_rec.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-
-        self.fig_f5.tight_layout(pad=1.1, h_pad=1.5)
+        self.fig_f5.tight_layout(pad=1.4, h_pad=2.0)
         self.canvas_f5.draw()
 
     def _on_f5_modo_change(self):
@@ -2181,6 +2172,10 @@ class SDRModernApp(tk.Tk):
             prev_tx = 0.0
             max_seq_visto = 0
             reordenados = 0
+            tele_seqs = []
+            tele_ret = []
+            tele_jit = []
+            seqs_reordenados = []
 
             if rol in ("LOCAL", "RECEPTOR"):
                 sock_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -2205,8 +2200,7 @@ class SDRModernApp(tk.Tk):
                     data, _ = sock_rx.recvfrom(4096)
                     t_rx = time.time()
                     _, s_num, _, ts, mc_rx, _, _, pay_len = struct.unpack(HDR_FMT, data[:HDR_SIZE])
-                    if s_num < max_seq_visto:
-                        reordenados += 1
+                    es_reordenado = s_num < max_seq_visto
                     max_seq_visto = max(max_seq_visto, s_num)
                     _, con_mask_pkt, snr_pkt, m_rx_raw, m_rx = _decodificar_bloque_sdr5(
                         data[HDR_SIZE:HDR_SIZE + pay_len], mc_rx, s_num, self.mascara, tam_bloque
@@ -2220,12 +2214,19 @@ class SDRModernApp(tk.Tk):
                         jitter += (d - jitter) / 16.0
                     prev_rx = t_rx
                     prev_tx = ts
+                    jit_ms = jitter * 1000.0
+                    tele_seqs.append(s_num)
+                    tele_ret.append(retardo_ms)
+                    tele_jit.append(jit_ms)
+                    if es_reordenado:
+                        reordenados += 1
+                        seqs_reordenados.append((s_num, retardo_ms))
                     bloques_raw_rx[s_num] = m_rx_raw
                     bloques_recibidos[s_num] = m_rx
                     modo_lbl = f"{modo}+Mask" if con_mask_pkt else modo
                     log_line = (s_num == 1) or (s_num % 25 == 0) or (s_num == total_bloques)
                     self.cola_eventos.put(("F5_PAQUETE", (
-                        s_num, total_bloques, modo_lbl, retardo_ms, jitter * 1000.0, len(data), log_line
+                        s_num, total_bloques, modo_lbl, retardo_ms, jit_ms, len(data), log_line
                     )))
 
                 for idx, bloque in enumerate(bloques):
@@ -2344,8 +2345,7 @@ class SDRModernApp(tk.Tk):
                             break
 
                         t_rx = time.time()
-                        if s_num < max_seq_visto:
-                            reordenados += 1
+                        es_reordenado = s_num < max_seq_visto
                         max_seq_visto = max(max_seq_visto, s_num)
                         if s_num == 1:
                             bloque_f5 = max(1, pay_len // 2)
@@ -2372,13 +2372,20 @@ class SDRModernApp(tk.Tk):
                             jitter += (d - jitter) / 16.0
                         prev_rx = t_rx
                         prev_tx = ts
+                        jit_ms = jitter * 1000.0
+                        tele_seqs.append(s_num)
+                        tele_ret.append(retardo_ms)
+                        tele_jit.append(jit_ms)
+                        if es_reordenado:
+                            reordenados += 1
+                            seqs_reordenados.append((s_num, retardo_ms))
 
                         bloques_raw_rx[s_num] = m_rx_raw
                         bloques_recibidos[s_num] = m_rx
                         n_rx = len(bloques_recibidos)
                         log_line = (n_rx == 1) or (n_rx % 25 == 0) or (s_num == total_esp_rx)
                         self.cola_eventos.put(("F5_PAQUETE", (
-                            s_num, total_esp_rx, modo_lbl, retardo_ms, jitter * 1000.0, len(data), log_line
+                            s_num, total_esp_rx, modo_lbl, retardo_ms, jit_ms, len(data), log_line
                         )))
                     except socket.timeout:
                         if ultimo_paquete_t is not None and (time.time() - ultimo_paquete_t) > 1.8:
@@ -2425,11 +2432,19 @@ class SDRModernApp(tk.Tk):
 
                 snr_info = calcular_snr(self.voz, audio_recuperado)
 
+                seqs_perdidos = [s for s in range(seq_min, seq_max + 1) if s not in bloques_recibidos]
                 metricas = {
                     "modo": modo,
                     "con_mascara": con_mask_rx,
                     "snr_canal_db": snr_canal_rx,
                     "reordenados": reordenados,
+                    "seq_min": seq_min,
+                    "seq_max": seq_max,
+                    "tele_seqs": tele_seqs,
+                    "tele_ret": tele_ret,
+                    "tele_jit": tele_jit,
+                    "seqs_perdidos": seqs_perdidos,
+                    "seqs_reordenados": seqs_reordenados,
                     "esperados": total_esp,
                     "recibidos": len(bloques_recibidos),
                     "perdidos": total_esp - len(bloques_recibidos),
@@ -2470,6 +2485,24 @@ class SDRModernApp(tk.Tk):
         self.lbl_f5_kpi_perd.config(text="0.0%", fg=COLOR_REC)
         self.lbl_f5_kpi_jit.config(text=f"{jitter_ms:.2f} ms")
 
+        self.f5_hist_seqs.append(num_pkt)
+        self.f5_hist_latencia.append(retardo_ms)
+        self.f5_hist_jitter.append(jitter_ms)
+
+        if log_line and hasattr(self, "line_f5_retardo") and hasattr(self, "ax_f5_red"):
+            if hasattr(self, "txt_f5_red_hint"):
+                self.txt_f5_red_hint.set_visible(False)
+            idx_ord = np.argsort(self.f5_hist_seqs)
+            xs = np.asarray(self.f5_hist_seqs)[idx_ord]
+            ys_ret = np.asarray(self.f5_hist_latencia)[idx_ord]
+            ys_jit = np.asarray(self.f5_hist_jitter)[idx_ord]
+            self.line_f5_retardo.set_data(xs, ys_ret)
+            self.line_f5_jitter.set_data(xs, ys_jit)
+            self.ax_f5_red.set_xlim(1, max(10, total_pkts, int(xs[-1])))
+            y_max = max(5.0, max(float(np.max(ys_ret)), float(np.max(ys_jit))) * 1.3)
+            self.ax_f5_red.set_ylim(0, y_max)
+            self.canvas_f5.draw_idle()
+
     def _finalizar_f5(self, señal_modulada, audio_recuperado, metricas):
         con_mask = bool(metricas.get("con_mascara", False))
         snr_canal_db = metricas.get("snr_canal_db", None)
@@ -2488,7 +2521,6 @@ class SDRModernApp(tk.Tk):
         self.f5_audio_recuperado = audio_recuperado
 
         modo = metricas.get("modo", self.f5_modo.get().upper())
-        col = COLOR_FM if modo == "FM" else COLOR_AM
         perd = metricas["perdidos"]
         snr_db = metricas["snr_db"]
 
@@ -2515,64 +2547,82 @@ class SDRModernApp(tk.Tk):
         self.f5_terminal.see(tk.END)
         self.f5_terminal.config(state=tk.DISABLED)
 
-        # Actualizar gráficas completas usando ventana de voz activa
+        # Actualizar gráficas (Opción A: Voz recuperada + Telemetría de red UDP por Seq)
         self.fig_f5.clf()
-        ax1 = self.fig_f5.add_subplot(3, 1, 1)
-        ax2 = self.fig_f5.add_subplot(3, 1, 2)
-        ax3 = self.fig_f5.add_subplot(3, 1, 3)
+        ax1 = self.fig_f5.add_subplot(2, 1, 1)
+        ax2 = self.fig_f5.add_subplot(2, 1, 2)
 
-        for ax in (ax1, ax2, ax3):
+        for ax in (ax1, ax2):
             self._estilizar_eje(ax)
             ax.tick_params(colors=TEXT_MUTED, labelsize=8)
             for spine in ax.spines.values():
                 spine.set_color("#E2E8F0")
+            ax.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
 
         # 1. Comparativa temporal en ventana con voz activa
         i0, i1 = self._get_f5_voiced_slice()
         i1 = min(i1, len(audio_recuperado))
         t_ms = (np.arange(i0, i1) / FS) * 1000
-        ax1.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.55, lw=1.6, label="Voz Original")
-        ax1.plot(t_ms, audio_recuperado[i0:i1], color=COLOR_REC, lw=1.1, label=f"Voz {modo} Recuperada (SNR {snr_db:+.1f} dB)")
-        ax1.set_title(f"1. Forma de Onda: Voz Original vs {modo} Recuperada por Red UDP",
-                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
+        ax1.plot(t_ms, self.voz[i0:i1], color=COLOR_VOZ, alpha=0.50, lw=1.7, label="Voz Original")
+        ax1.plot(t_ms, audio_recuperado[i0:i1], color=COLOR_REC, lw=1.15,
+                 label=f"Voz {modo} Recuperada (SNR {snr_db:+.1f} dB)")
+        etq_canal = []
+        if con_mask:
+            etq_canal.append("Máscara")
+        if snr_canal_db is not None:
+            etq_canal.append(f"Ruido {snr_canal_db:.0f} dB")
+        suf_sig = f" ({' + '.join(etq_canal)})" if etq_canal else ""
+        ax1.set_title(f"1. Forma de Onda: Voz Original vs {modo} Recuperada{suf_sig}",
+                      fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5)
         ax1.set_xlabel("Tiempo (ms)", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylabel("Amplitud", color=TEXT_MUTED, fontsize=8)
         ax1.set_ylim(-1.15, 1.15)
-        ax1.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-        ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
+        ax1.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
 
-        # 2. Espectro señal modulada en tránsito
-        N_m = len(señal_modulada)
-        mags_m = 20 * np.log10(np.abs(np.fft.rfft(señal_modulada)) / N_m + 1e-12)
-        freqs_m = np.fft.rfftfreq(N_m, 1 / FS) / 1000
-        lbl_m = f"Señal {modo} + Máscara en Red" if con_mask else f"Señal {modo} en Red"
-        suf_ruido = f" | Ruido {snr_canal_db:.0f} dB" if snr_canal_db is not None else ""
-        if con_mask:
-            tit_m = f"2. Espectro {modo} + Máscara en tránsito por UDP (0–4 kHz + portadora{suf_ruido})"
+        # 2. Telemetría de Red UDP por Seq (Retardo, Jitter, Pérdidas y Reordenados)
+        tele_seqs = metricas.get("tele_seqs", [])
+        tele_ret = metricas.get("tele_ret", [])
+        tele_jit = metricas.get("tele_jit", [])
+        seqs_perdidos = metricas.get("seqs_perdidos", [])
+        seqs_reordenados = metricas.get("seqs_reordenados", [])
+        seq_min = int(metricas.get("seq_min", 1))
+        seq_max = int(metricas.get("seq_max", max(tele_seqs or [1])))
+
+        if tele_seqs:
+            idx_ord = np.argsort(tele_seqs)
+            xs = np.asarray(tele_seqs)[idx_ord]
+            ys_ret = np.asarray(tele_ret)[idx_ord]
+            ys_jit = np.asarray(tele_jit)[idx_ord]
+            ax2.plot(xs, ys_ret, color="#64748B", lw=0.85, alpha=0.6, marker=".", markersize=2.5, label="Retardo (ms)")
+            ax2.plot(xs, ys_jit, color=ACCENT, lw=1.6, label="Jitter RFC 3550 (ms)")
+            max_val = max(float(np.max(ys_ret)), float(np.max(ys_jit)))
         else:
-            tit_m = f"2. Espectro {modo} en tránsito por UDP{suf_ruido}"
-        ax2.plot(freqs_m, mags_m, color="#7C3AED" if con_mask else col, lw=0.9, label=lbl_m)
-        ax2.set_title(tit_m, fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
-        ax2.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
-        ax2.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
-        ax2.set_xlim(0, 24)
-        ax2.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
+            max_val = 1.0
 
-        # 3. Espectro voz recuperada
-        N_r = len(audio_recuperado)
-        mags_r = 20 * np.log10(np.abs(np.fft.rfft(audio_recuperado)) / N_r + 1e-12)
-        freqs_r = np.fft.rfftfreq(N_r, 1 / FS) / 1000
-        ax3.plot(freqs_r, mags_r, color=COLOR_REC, lw=0.9, label="Voz Demodulada")
-        ax3.set_title("3. Espectro de voz recuperada (filtro paso-bajo)",
-                      fontsize=9, fontweight="bold", color=TEXT_WHITE, pad=5)
-        ax3.set_xlabel("Frecuencia (kHz)", color=TEXT_MUTED, fontsize=8)
-        ax3.set_ylabel("Magnitud (dB)", color=TEXT_MUTED, fontsize=8)
-        ax3.set_xlim(0, 8)
-        ax3.grid(True, color="#E2E8F0", linestyle="--", alpha=0.7)
-        ax3.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7)
+        y_top = max(5.0, max_val * 1.32)
+        ax2.set_xlim(seq_min, max(seq_max, seq_min + 1))
+        ax2.set_ylim(0, y_top)
 
-        self.fig_f5.tight_layout(pad=1.1, h_pad=1.5)
+        if seqs_perdidos:
+            ax2.vlines(seqs_perdidos, 0, y_top * 0.90, colors=COLOR_ALERT, alpha=0.35, lw=1.4)
+            ax2.scatter(seqs_perdidos, [y_top * 0.90] * len(seqs_perdidos), color=COLOR_ALERT,
+                        marker="x", s=28, linewidths=1.4, zorder=5,
+                        label=f"Perdidos / PLC ({len(seqs_perdidos)})")
+
+        if seqs_reordenados:
+            ax2.scatter([s for s, _ in seqs_reordenados], [r for _, r in seqs_reordenados],
+                        color="#D97706", marker="D", s=20, zorder=6,
+                        label=f"Reordenados por Seq ({len(seqs_reordenados)})")
+
+        ax2.set_title(
+            f"2. Telemetría de Red UDP — Jitter: {metricas['jitter_ms']:.2f} ms | Pérdidas: {perd} | Reordenados: {reordenados}",
+            fontsize=9.5, fontweight="bold", color=TEXT_WHITE, pad=5
+        )
+        ax2.set_xlabel("Número de Secuencia del Paquete (Seq)", color=TEXT_MUTED, fontsize=8)
+        ax2.set_ylabel("Milisegundos (ms)", color=TEXT_MUTED, fontsize=8)
+        ax2.legend(loc="upper right", facecolor=BG_CARD, edgecolor=BORDER_CARD, labelcolor=TEXT_WHITE, fontsize=7.5)
+
+        self.fig_f5.tight_layout(pad=1.4, h_pad=2.0)
         self.canvas_f5.draw()
 
     def _cancelar_f5(self):
