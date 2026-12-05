@@ -990,7 +990,7 @@ class SDRModernApp(tk.Tk):
                         if s_num < max_seq_visto:
                             reordenados += 1
                         max_seq_visto = max(max_seq_visto, s_num)
-                        if s_num == 1:
+                        if s_num < t_tot:
                             bloque_f5 = max(1, pay_len // 2)
                         modo_5, con_mask_5, snr_pkt, prot_5, muestras_raw, muestras = _decodificar_bloque_sdr5(
                             data[HDR5_SIZE:HDR5_SIZE + pay_len], mc, s_num, self.mascara, bloque_f5,
@@ -2180,7 +2180,7 @@ class SDRModernApp(tk.Tk):
                 seqs_perdidas.update(candidatos)
             elif perdidas_modo == "Ráfaga (10)":
                 if total_bloques > 12:
-                    peak_seq = max(5, min(total_bloques - 11, int(np.argmax(np.abs(self.voz))) // tam_bloque + 1))
+                    peak_seq = max(2, min(total_bloques - 11, int(np.argmax(np.abs(self.voz))) // tam_bloque + 1))
                     seqs_perdidas.update(range(peak_seq, peak_seq + 10))
                 elif total_bloques > 2:
                     seqs_perdidas.update(range(2, min(total_bloques + 1, 12)))
@@ -2221,7 +2221,7 @@ class SDRModernApp(tk.Tk):
             if rol in ("LOCAL", "EMISOR"):
                 sock_tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 ip_dest = "127.0.0.1" if rol == "LOCAL" else cfg["ip_dest"]
-                pendiente = None
+                buf_desorden = []
                 m_code = (
                     (1 if modo == "FM" else 0)
                     | (2 if usar_mascara else 0)
@@ -2265,6 +2265,24 @@ class SDRModernApp(tk.Tk):
                     self.cola_eventos.put(("F5_PAQUETE", (
                         s_num, total_bloques, modo_lbl, retardo_ms, jit_ms, len(data), log_line
                     )))
+
+                def _emitir_envios(envios_lote):
+                    for i_e, (pkt_bytes, s_env, pkt_len) in enumerate(envios_lote):
+                        sock_tx.sendto(pkt_bytes, (ip_dest, puerto))
+                        if rol != "LOCAL":
+                            modo_lbl = f"{modo}+Mask" if usar_mascara else modo
+                            log_line = (s_env == 1) or (s_env % 25 == 0) or (s_env == total_bloques)
+                            self.cola_eventos.put(("F5_PAQUETE", (
+                                s_env, total_bloques, modo_lbl, 0.0, 0.0, pkt_len, log_line
+                            )))
+                            if len(envios_lote) > 1 and i_e < len(envios_lote) - 1:
+                                time.sleep(0.002)
+                    if rol == "LOCAL":
+                        for _ in range(len(envios_lote)):
+                            try:
+                                _recibir_local_uno()
+                            except socket.timeout:
+                                pass
 
                 for idx, bloque in enumerate(bloques):
                     if self.f5_detener_flag:
@@ -2310,44 +2328,22 @@ class SDRModernApp(tk.Tk):
                         HDR_FMT, b"SDR5", seq, total_bloques, t_tx, m_code, fc, param, len(payload)
                     ) + payload
 
-                    if sim_desorden and pendiente is None and (seq % 10 == 0) and (seq < total_bloques):
-                        pendiente = (datagrama, seq, len(datagrama))
-                        envios = []
-                    elif pendiente is not None:
-                        envios = [(datagrama, seq, len(datagrama)), pendiente]
-                        pendiente = None
+                    if sim_desorden:
+                        buf_desorden.append((datagrama, seq, len(datagrama)))
+                        if len(buf_desorden) == 6:
+                            envios = [buf_desorden[p] for p in (3, 0, 5, 1, 4, 2)]
+                            buf_desorden.clear()
+                        else:
+                            envios = []
                     else:
                         envios = [(datagrama, seq, len(datagrama))]
 
-                    for pkt_bytes, s_env, pkt_len in envios:
-                        sock_tx.sendto(pkt_bytes, (ip_dest, puerto))
-                        if rol != "LOCAL":
-                            modo_lbl = f"{modo}+Mask" if usar_mascara else modo
-                            log_line = (s_env == 1) or (s_env % 25 == 0) or (s_env == total_bloques)
-                            self.cola_eventos.put(("F5_PAQUETE", (
-                                s_env, total_bloques, modo_lbl, 0.0, 0.0, pkt_len, log_line
-                            )))
+                    if envios:
+                        _emitir_envios(envios)
 
-                    if rol == "LOCAL":
-                        for _ in range(len(envios)):
-                            try:
-                                _recibir_local_uno()
-                            except socket.timeout:
-                                pass
-
-                if pendiente is not None and not self.f5_detener_flag:
-                    pkt_bytes, s_env, pkt_len = pendiente
-                    sock_tx.sendto(pkt_bytes, (ip_dest, puerto))
-                    if rol == "LOCAL":
-                        try:
-                            _recibir_local_uno()
-                        except socket.timeout:
-                            pass
-                    else:
-                        modo_lbl = f"{modo}+Mask" if usar_mascara else modo
-                        self.cola_eventos.put(("F5_PAQUETE", (
-                            s_env, total_bloques, modo_lbl, 0.0, 0.0, pkt_len, True
-                        )))
+                if buf_desorden and not self.f5_detener_flag:
+                    rest = list(reversed(buf_desorden)) if len(buf_desorden) >= 2 else buf_desorden
+                    _emitir_envios(rest)
 
                 # Enviar marcador de fin en modo EMISOR
                 if rol == "EMISOR" and not self.f5_detener_flag:
@@ -2384,7 +2380,7 @@ class SDRModernApp(tk.Tk):
                         t_rx = time.time()
                         es_reordenado = s_num < max_seq_visto
                         max_seq_visto = max(max_seq_visto, s_num)
-                        if s_num == 1:
+                        if s_num < t_tot:
                             bloque_f5 = max(1, pay_len // 2)
                         modo_rx, con_mask_pkt, snr_pkt, prot_pkt, m_rx_raw, m_rx = _decodificar_bloque_sdr5(
                             data[HDR_SIZE:HDR_SIZE + pay_len], mc, s_num, self.mascara, bloque_f5,
@@ -2401,7 +2397,7 @@ class SDRModernApp(tk.Tk):
 
                         if ultimo_paquete_t is None:
                             self.cola_eventos.put(("F5_LOG", (f"[RX] ¡Recibiendo flujo {modo_lbl} desde {addr[0]}:{addr[1]}!",)))
-                        ultimo_t = ultimo_paquete_t = t_rx
+                        ultimo_paquete_t = t_rx
 
                         retardo_ms = max(0.02, abs(t_rx - ts) * 1000.0)
                         if retardo_ms > 5000:
